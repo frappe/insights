@@ -15,15 +15,9 @@ const emit = defineEmits<{
 	'toggle-favorite': []
 }>()
 
-// a reader without an Insights role cannot list users, and gets the owner's name
-const userStore = props.dashboard.owner_name === undefined ? useUserStore() : null
-const ownerName = computed(
-	() =>
-		props.dashboard.owner_name ||
-		(props.dashboard.owner && userStore?.getName(props.dashboard.owner)) ||
-		props.dashboard.owner ||
-		'',
-)
+// a reader without an Insights role cannot list users, and gets no owner
+const userStore = props.dashboard.owner ? useUserStore() : null
+const ownerName = computed(() => props.dashboard.owner_name || props.dashboard.owner || '')
 const noSharedPreview = __("Each viewer sees their own data, so there's no shared preview")
 const previewFailed = ref(false)
 watch(

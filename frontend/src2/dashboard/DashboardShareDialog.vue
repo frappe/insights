@@ -91,8 +91,8 @@ const owner = computed(() =>
 				user_image: session.user.user_image,
 		  }
 		: {
-				full_name: userStore.getName(dashboard.doc.owner) || dashboard.doc.owner,
-				email: userStore.getUser(dashboard.doc.owner)?.email || dashboard.doc.owner,
+				full_name: dashboard.doc.owner_name || dashboard.doc.owner,
+				email: userStore.getUser(dashboard.doc.owner)?.email || '',
 				user_image: userStore.getImage(dashboard.doc.owner),
 		  },
 )

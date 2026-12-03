@@ -20,11 +20,12 @@ from insights.insights.doctype.insights_team.insights_team import (
 )
 from insights.not_permitted import answers_refusal
 from insights.permission_user import permission_user
+from insights.utils import full_names
 
 
 @insights_whitelist()
 def get_all_data_sources():
-    return frappe.get_list(
+    data_sources = frappe.get_list(
         "Insights Data Source v3",
         fields=[
             "name",
@@ -38,6 +39,10 @@ def get_all_data_sources():
             "database_type",
         ],
     )
+    owner_names = full_names({data_source.owner for data_source in data_sources})
+    for data_source in data_sources:
+        data_source.owner_name = owner_names.get(data_source.owner, data_source.owner)
+    return data_sources
 
 
 @insights_whitelist()

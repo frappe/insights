@@ -85,6 +85,11 @@ class InsightsAlert(Document):
         webhook_url: DF.Data | None
     # end: auto-generated types
 
+    def as_dict(self, *args, **kwargs):
+        d = super().as_dict(*args, **kwargs)
+        d.permission_user_name = self.permission_user and frappe.utils.get_fullname(self.permission_user)
+        return d
+
     def validate(self):
         self.check_trusted_code()
         # the form hides the field off Cron, so a cron left behind would run unseen

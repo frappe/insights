@@ -277,6 +277,7 @@ class InsightsDashboardv3(Document):
         d.can_share = can_share(self)
         if d.can_share:
             d.people_with_access = self.get_people_with_access()
+            d.owner_name = frappe.utils.get_fullname(self.owner)
         d.has_workbook_access = frappe.has_permission("Insights Workbook", ptype="read", doc=self.workbook)
         # the stored items keep the key, not a value: the builder saves them back
         d.user_defaults = {

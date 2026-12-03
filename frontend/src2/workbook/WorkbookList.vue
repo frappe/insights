@@ -260,6 +260,7 @@ watchEffect(() => {
 					/>
 					<OwnerAvatar
 						:owner="workbook.owner"
+						:owner-name="workbook.owner_name"
 						:shipped-by="workbook.shipped_by"
 						:shipped-by-logo="workbook.shipped_by_logo"
 					/>
@@ -304,6 +305,7 @@ watchEffect(() => {
 					/>
 					<OwnerAvatar
 						:owner="workbook.owner"
+						:owner-name="workbook.owner_name"
 						:shipped-by="workbook.shipped_by"
 						:shipped-by-logo="workbook.shipped_by_logo"
 					/>

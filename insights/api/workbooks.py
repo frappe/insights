@@ -16,7 +16,7 @@ from insights.api.list_filters import (
 from insights.decorators import insights_whitelist
 from insights.permissions import user_id_of, validate_shareable_users
 from insights.telemetry import capture_share_granted
-from insights.utils import DocShare
+from insights.utils import DocShare, full_names
 
 # Filters the list's filter control declares beyond the workbook's own columns
 WORKBOOK_FILTERS = {
@@ -69,7 +69,9 @@ def get_workbooks(
     last_opened = get_last_opened("Insights Workbook", workbook_names)
     apps = standard.shipping_apps(workbook_names)
     roles = _dashboard_roles(workbook_names)
+    owner_names = full_names({workbook["owner"] for workbook in workbooks})
     for workbook in workbooks:
+        workbook["owner_name"] = owner_names.get(workbook["owner"], workbook["owner"])
         workbook["data_sources"] = data_sources.get(workbook["name"], [])
         workbook["last_opened"] = last_opened.get(workbook["name"])
         app = apps.get(workbook["name"])

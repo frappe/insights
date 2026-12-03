@@ -28,7 +28,7 @@ const filteredAlerts = computed(() => {
 	return rows.filter(
 		(alert: any) =>
 			alert.title.toLowerCase().includes(searchQuery.value.toLowerCase()) ||
-			alert.owner.toLowerCase().includes(searchQuery.value.toLowerCase()),
+			alert.owner_name.toLowerCase().includes(searchQuery.value.toLowerCase()),
 	)
 })
 
@@ -52,6 +52,7 @@ const listOptions = ref({
 		{
 			label: __('Created By'),
 			key: 'owner',
+			getLabel: (props: any) => props.row.owner_name,
 		},
 		{
 			label: __('Last Execution'),

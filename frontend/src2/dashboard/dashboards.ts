@@ -12,9 +12,9 @@ export type DashboardListItem = {
 	title: string
 	/** Not sent to a reader without an Insights role, who cannot open the workbook. */
 	workbook?: string
-	/** A reader without an Insights role gets `owner_name` instead. */
+	/** Not sent to a reader without an Insights role. */
 	owner?: string
-	owner_name?: string
+	owner_name: string
 	folder?: string | null
 	creation: string
 	modified: string
