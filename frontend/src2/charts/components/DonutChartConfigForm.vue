@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { FIELDTYPES } from '../../helpers/constants'
 import { DonutChartConfig } from '../../types/chart.types'
-import { ColumnOption, DimensionOption } from '../../types/query.types'
+import { ColumnOption, Dimension, DimensionOption, Measure } from '../../types/query.types'
 import CollapsibleSection from './CollapsibleSection.vue'
 import NumberInput from '../../components/NumberInput.vue'
 import InlineFormControlLabel from '../../components/InlineFormControlLabel.vue'
@@ -18,8 +18,8 @@ const props = defineProps<{
 const config = defineModel<DonutChartConfig>({
 	required: true,
 	default: () => ({
-		label_column: {},
-		value_column: {},
+		label_column: {} as Dimension,
+		value_column: {} as Measure,
 	}),
 })
 

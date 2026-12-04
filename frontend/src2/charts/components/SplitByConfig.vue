@@ -13,7 +13,7 @@ const props = defineProps<{
 
 const split_by = defineModel<SplitBy>({
 	required: true,
-	default: () => ({}),
+	default: () => ({}) as SplitBy,
 })
 
 // Nothing is seeded here. Writing the config on mount is one autosave and two
