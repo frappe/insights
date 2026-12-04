@@ -6,9 +6,11 @@ const answer = vi.hoisted(() => ({ dashboard: {} as any, refuseSave: false, card
 vi.mock('frappe-ui', async (importOriginal) => ({
 	...(await importOriginal<object>()),
 	// a refused save shows a toast, which needs a DOM
-	toast: { error: () => {} },
+	toast: { error: () => {}, success: () => {} },
 	call: (method: string, args: any, options?: any) => {
 		calls.push({ method, args, options })
+		// a doc method answers its return value with the documents it changed
+		if (method === 'run_doc_method') return Promise.resolve({ message: 'workbook-2', docs: [] })
 		if (method === 'insights.api.view.get_dashboard') {
 			return answer.dashboard instanceof Error
 				? Promise.reject(answer.dashboard)
@@ -52,9 +54,15 @@ vi.mock('frappe-ui', async (importOriginal) => ({
 vi.mock('../router', () => ({ default: {} }))
 
 // stays open until a test confirms it, like the real dialog
-const confirming = vi.hoisted(() => ({ onSuccess: undefined as undefined | (() => any) }))
+const confirming = vi.hoisted(() => ({
+	onSuccess: undefined as undefined | (() => any),
+	primaryActionLabel: undefined as undefined | string,
+}))
 vi.mock('../helpers/confirm_dialog', () => ({
-	confirmDialog: ({ onSuccess }: { onSuccess: () => any }) => (confirming.onSuccess = onSuccess),
+	confirmDialog: (dialog: { onSuccess: () => any; primaryActionLabel?: string }) => {
+		confirming.onSuccess = dialog.onSuccess
+		confirming.primaryActionLabel = dialog.primaryActionLabel
+	},
 }))
 
 // the reader's filter choices persist here between visits
@@ -67,6 +75,7 @@ vi.stubGlobal('localStorage', {
 })
 
 import useChart from '../charts/chart'
+import { setRouter } from '../helpers/navigation'
 import useDashboard from './dashboard'
 import { effectScope, nextTick, ref } from 'vue'
 import { cardsSettled } from './capture'
@@ -275,18 +284,26 @@ describe('a shipped dashboard', () => {
 	})
 
 	// @feature standard.duplicate
-	it('duplicates the workbook the server named', async () => {
+	it('duplicates the workbook the server named, once the reader confirms', async () => {
 		answer.dashboard = { ...dashboardAnswer('Bar'), can_copy: true, workbook: 'workbook-1' }
 		const view = await opened('shipped-and-copied')
 
 		view.duplicate!()
 		await settled()
+		// nothing is copied until the reader confirms
+		expect(calls.find((call) => call.method === 'run_doc_method')).toBeUndefined()
+		expect(confirming.primaryActionLabel).toBe('Duplicate Workbook')
 
+		const landed: unknown[] = []
+		setRouter({ resolveHref: String, navigate: (to) => landed.push(to) })
+		await confirming.onSuccess!()
 		expect(calls.find((call) => call.method === 'run_doc_method')?.args).toEqual({
 			dt: 'Insights Workbook',
 			dn: 'workbook-1',
 			method: 'duplicate',
 		})
+		// the reader lands on the copy
+		expect(landed).toEqual(['/workbook/workbook-2'])
 	})
 })
 

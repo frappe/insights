@@ -10,6 +10,13 @@ export function confirmDialog({
 	theme = 'gray',
 	fields = [],
 	onSuccess = () => {},
+}: {
+	title?: string
+	message?: string
+	primaryActionLabel?: string
+	theme?: 'gray' | 'blue' | 'green' | 'red'
+	fields?: any[]
+	onSuccess?: (context: { hide: () => void; values: Record<string, any> }) => any
 }) {
 	const component = h(ConfirmDialog, {
 		title,

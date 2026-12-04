@@ -31,11 +31,12 @@ import {
 	type Filter,
 	type ListedValue,
 } from '../components/filter_picker/filter_picker'
-import { showErrorToast } from '../helpers'
+import { confirmDuplicateWorkbook } from '../helpers/duplicate_workbook'
 import type { FilterType, GranularityType } from '../helpers/constants'
 import { navigate } from '../helpers/navigation'
 import { refusalOf, type NotPermitted, type Refusable } from '../not_permitted'
 import { stableStringify } from '../helpers/stable_stringify'
+import { __ } from '../translation'
 import type { NumberChartConfig } from '../types/chart.types'
 import type { FilterOperator, FilterValue } from '../types/query.types'
 import type {
@@ -778,8 +779,20 @@ function fetchFilterValues(
 	})
 }
 
+// The server offers a copy only of a workbook an app ships, which the site may
+// not edit (`insights.permissions.can_copy`)
 function duplicateWorkbook(workbook: string) {
-	return call('run_doc_method', { dt: 'Insights Workbook', dn: workbook, method: 'duplicate' })
-		.then((copy) => navigate(`/workbook/${copy}`))
-		.catch((err) => showErrorToast(err, false))
+	confirmDuplicateWorkbook({
+		message: __(
+			'This dashboard comes with an installed app, so it cannot be edited. Duplicating its workbook creates a new workbook that you own and can edit, with a copy of this dashboard and all the queries and charts behind it.',
+		),
+		// a doc method answers `{ message, docs }`
+		duplicate: () =>
+			call<{ message: string }>('run_doc_method', {
+				dt: 'Insights Workbook',
+				dn: workbook,
+				method: 'duplicate',
+			}).then((response) => response.message),
+		open: (copy) => navigate(`/workbook/${copy}`),
+	})
 }

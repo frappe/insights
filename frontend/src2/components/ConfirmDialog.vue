@@ -19,7 +19,7 @@
 				<Button @click="show = false">Cancel</Button>
 				<Button
 					variant="solid"
-					:theme="$props.theme"
+					:theme="props.theme"
 					@click="onConfirm"
 					:loading="isLoading"
 				>
@@ -29,42 +29,43 @@
 		</template>
 	</Dialog>
 </template>
-<script>
-import { ErrorMessage, FormControl } from 'frappe-ui'
+<script setup lang="ts">
+import { Button, Dialog, ErrorMessage, FormControl } from 'frappe-ui'
+import { ref } from 'vue'
 
-export default {
-	name: 'ConfirmDialog',
-	props: ['title', 'message', 'theme', 'fields', 'onSuccess', 'primaryActionLabel'],
-	data() {
-		return {
-			show: true,
-			error: null,
-			isLoading: false,
-			values: {},
+// `<script setup>`, so each component is imported: a desk island registers no
+// global components, and Duplicate's confirm shows there too
+const props = defineProps<{
+	title?: string
+	message?: string
+	theme?: 'gray' | 'blue' | 'green' | 'red'
+	fields?: any[]
+	onSuccess: (context: { hide: () => void; values: Record<string, any> }) => any
+	primaryActionLabel?: string
+}>()
+
+const show = ref(true)
+const error = ref<any>(null)
+const isLoading = ref(false)
+const values = ref<Record<string, any>>({})
+
+function hide() {
+	show.value = false
+}
+
+function onConfirm() {
+	error.value = null
+	isLoading.value = true
+	try {
+		const result = props.onSuccess({ hide, values: values.value })
+		if (result?.then) {
+			result.then(() => (isLoading.value = false)).catch((err: any) => (error.value = err))
 		}
-	},
-	components: { FormControl, ErrorMessage },
-	methods: {
-		onConfirm() {
-			this.error = null
-			this.isLoading = true
-			try {
-				let result = this.onSuccess({ hide: this.hide, values: this.values })
-				if (result?.then) {
-					result
-						.then(() => (this.isLoading = false))
-						.catch((error) => (this.error = error))
-				}
-			} catch (error) {
-				this.error = error
-			} finally {
-				this.isLoading = false
-				this.hide()
-			}
-		},
-		hide() {
-			this.show = false
-		},
-	},
+	} catch (err) {
+		error.value = err
+	} finally {
+		isLoading.value = false
+		hide()
+	}
 }
 </script>

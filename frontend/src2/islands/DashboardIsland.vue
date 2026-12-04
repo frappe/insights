@@ -4,6 +4,7 @@ import DashboardBody from '../dashboard/DashboardBody.vue'
 import DashboardItemView from '../dashboard/DashboardItemView.vue'
 import StaticGridLayout from '../dashboard/StaticGridLayout.vue'
 import { useDashboardView, type DashboardAction } from '../dashboard/view'
+import { dialogs } from '../helpers/confirm_dialog'
 import { placedDashboard, type DashboardPlacement } from './placement'
 
 // A dashboard inside a host page. The island renders the dashboard body only,
@@ -52,4 +53,6 @@ watchEffect(() => {
 		:grid="StaticGridLayout"
 		:cell="DashboardItemView"
 	/>
+	<!-- an action's confirm, such as Duplicate's: the host has no Insights app to show it -->
+	<component v-for="(dialog, i) in dialogs" :is="dialog" :key="i" />
 </template>
