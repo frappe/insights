@@ -32,6 +32,7 @@
 <script setup lang="ts">
 import { Button, Dialog, ErrorMessage, FormControl } from 'frappe-ui'
 import { ref, watch } from 'vue'
+import { runConfirm } from '../helpers/run_confirm'
 
 // `<script setup>`, so each component is imported: a desk island registers no
 // global components, and Duplicate's confirm shows there too
@@ -57,18 +58,10 @@ function hide() {
 watch(show, (open) => !open && props.onClose?.())
 
 function onConfirm() {
-	error.value = null
-	isLoading.value = true
-	try {
-		const result = props.onSuccess({ hide, values: values.value })
-		if (result?.then) {
-			result.then(() => (isLoading.value = false)).catch((err: any) => (error.value = err))
-		}
-	} catch (err) {
-		error.value = err
-	} finally {
-		isLoading.value = false
-		hide()
-	}
+	return runConfirm(() => props.onSuccess({ hide, values: values.value }), {
+		hide,
+		setLoading: (loading) => (isLoading.value = loading),
+		setError: (err) => (error.value = err),
+	})
 }
 </script>

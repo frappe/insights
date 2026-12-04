@@ -1,12 +1,12 @@
 import { toast } from 'frappe-ui'
 import { __ } from '../translation'
 import { confirmDialog } from './confirm_dialog'
-import { showErrorToast, wasShown } from './index'
 
 /**
  * The one confirm for duplicating a workbook: from the workbook's menu, and from
  * a dashboard the reader may not edit. `message` says what the copy holds, for
- * the page it is asked from. A refusal is shown once, as a toast.
+ * the page it is asked from. `duplicate` must not toast a refusal itself: the
+ * dialog shows it.
  */
 export function confirmDuplicateWorkbook(options: {
 	message: string
@@ -17,15 +17,11 @@ export function confirmDuplicateWorkbook(options: {
 		title: __('Duplicate Workbook'),
 		message: options.message,
 		primaryActionLabel: __('Duplicate Workbook'),
+		// the dialog stays open until the copy is made, and shows a refusal in place
 		onSuccess: () =>
-			options
-				.duplicate()
-				.then((copy) => {
-					toast.success(__('Workbook duplicated successfully'))
-					options.open(copy)
-				})
-				.catch((err) => {
-					if (!wasShown(err)) showErrorToast(err, false)
-				}),
+			options.duplicate().then((copy) => {
+				toast.success(__('Workbook duplicated successfully'))
+				options.open(copy)
+			}),
 	})
 }

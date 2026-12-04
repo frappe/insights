@@ -241,7 +241,7 @@ function makeWorkbook(name: string) {
 			message: __(
 				'Duplicating this workbook creates a new workbook that you own and can edit, with a copy of all its queries, charts and dashboards.',
 			),
-			duplicate: () => workbook.call('duplicate'),
+			duplicate: () => workbook.call('duplicate', {}, { showError: false }),
 			open: (name) => {
 				window.location.href = router.resolve({
 					name: 'Workbook',
