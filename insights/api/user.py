@@ -242,8 +242,7 @@ def add_insights_user(user: str):
     raise NotImplementedError
 
 
-@frappe.whitelist(allow_guest=True, methods=["GET"])  # nosemgrep - an invitee follows this link before they have  # fmt: skip
-# an account, so it cannot require a session
+@frappe.whitelist(allow_guest=True, methods=["GET"])  # nosemgrep - an invitee has no account yet, so no session  # fmt: skip
 @rate_limit(limit=10, seconds=60)
 def accept_invitation(key: str):
     if not key:

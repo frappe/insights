@@ -171,10 +171,8 @@ class TestDashboardImage(InsightsIntegrationTestCase):
 
     def as_browser(self, key, filters):
         request_was = getattr(frappe.local, "request", None)
-        ip_was = getattr(frappe.local, "request_ip", None)
         user_was = frappe.session.user
         frappe.local.request = EnvironBuilder(headers={"X-Insights-Preview-Key": key}).get_request()
-        frappe.local.request_ip = "127.0.0.1"
         frappe.set_user("Guest")
         try:
             dashboard = get_dashboard(self.dashboard)
@@ -189,7 +187,6 @@ class TestDashboardImage(InsightsIntegrationTestCase):
         finally:
             frappe.set_user(user_was)
             frappe.local.request = request_was
-            frappe.local.request_ip = ip_was
 
     def narrow_to_query(self, user, query):
         permission = frappe.get_doc(
