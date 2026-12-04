@@ -73,6 +73,9 @@ class TestDashboardPreview(InsightsIntegrationTestCase):
         self.request_was = getattr(frappe.local, "request", None)
         self.addCleanup(setattr, frappe.local, "request", self.request_was)
         frappe.local.request = EnvironBuilder(headers={"Host": ATTACKER_HOST}).get_request()
+        self.addCleanup(setattr, frappe.local, "request_ip", getattr(frappe.local, "request_ip", None))
+        # an IP of its own, so no other run's guest calls count against these
+        frappe.local.request_ip = frappe.generate_hash(length=12)
 
     def reads_with_key(self, key, doctype, name):
         request_was = frappe.local.request
