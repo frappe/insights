@@ -13,6 +13,7 @@ import type { BreakpointKey, Layout, WorkbookChart } from '../types/workbook.typ
 import useDashboard from './dashboard'
 import { BASE_BREAKPOINT } from './grid_placement'
 import {
+	type DashboardAction,
 	cellRulesFor,
 	type DashboardInBuilder,
 	type DashboardViewItem,
@@ -112,7 +113,7 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 			arranging: computed(() =>
 				dashboard.editing ? dashboard.arranging : BASE_BREAKPOINT.key,
 			),
-			menuOptions: computed(() =>
+			menuOptions: computed((): DashboardAction[] =>
 				dashboard.editing
 					? [
 							{

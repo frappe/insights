@@ -3,7 +3,7 @@ import { ref, watchEffect } from 'vue'
 import DashboardBody from '../dashboard/DashboardBody.vue'
 import DashboardItemView from '../dashboard/DashboardItemView.vue'
 import StaticGridLayout from '../dashboard/StaticGridLayout.vue'
-import { useDashboardView, type DashboardAction } from '../dashboard/view'
+import { useDashboardView, type DashboardAction, type HostAction } from '../dashboard/view'
 import { dialogs } from '../helpers/confirm_dialog'
 import { placedDashboard, type DashboardPlacement } from './placement'
 
@@ -17,7 +17,7 @@ const props = defineProps<DashboardPlacement>()
 
 const emit = defineEmits<{
 	title: [title: string | null]
-	actions: [actions: DashboardAction[]]
+	actions: [actions: HostAction[]]
 }>()
 
 const shown = useDashboardView(() => placedDashboard(props), 'desk')

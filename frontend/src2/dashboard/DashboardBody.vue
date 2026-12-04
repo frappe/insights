@@ -52,7 +52,7 @@ const actions = computed(() => {
 	// While the owner rearranges the grid, there is nothing to re-run, and a PNG
 	// of half-placed cards is not useful.
 	const reading = !props.dashboard.builder?.editing
-	return [
+	const actions: (DashboardAction | null)[] = [
 		reading ? { label: __('Refresh'), icon: 'lucide-refresh-cw', onClick: refresh } : null,
 		reading && !props.dashboard.failed
 			? { label: __('Export as PNG'), icon: 'lucide-download', onClick: exportImage }
@@ -64,7 +64,8 @@ const actions = computed(() => {
 			? { label: __('Duplicate'), icon: 'lucide-copy', onClick: props.dashboard.duplicate }
 			: null,
 		...(props.dashboard.builder?.menuOptions || []),
-	].filter(Boolean) as DashboardAction[]
+	]
+	return actions.filter((action): action is DashboardAction => !!action)
 })
 
 // the scrolling box of cards, which is also what an export captures
