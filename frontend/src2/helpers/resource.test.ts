@@ -187,4 +187,16 @@ describe('a doc method the server refuses', () => {
 		dropShownRejection(event as unknown as PromiseRejectionEvent)
 		expect(event.preventDefault).toHaveBeenCalled()
 	})
+
+	// @feature workbook.refused-action
+	it('still reports a bug in the client as uncaught', async () => {
+		const chart = await autosavedChart()
+		answers.call = () => Promise.reject(new TypeError('Cannot read properties of undefined'))
+
+		const failure = await chart.call('duplicate').catch((e: unknown) => e)
+
+		const event = { reason: failure, preventDefault: vi.fn() }
+		dropShownRejection(event as unknown as PromiseRejectionEvent)
+		expect(event.preventDefault).not.toHaveBeenCalled()
+	})
 })
