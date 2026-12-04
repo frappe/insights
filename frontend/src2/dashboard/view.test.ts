@@ -292,7 +292,7 @@ describe('a shipped dashboard', () => {
 		await settled()
 		// nothing is copied until the reader confirms
 		expect(calls.find((call) => call.method === 'run_doc_method')).toBeUndefined()
-		expect(confirming.primaryActionLabel).toBe('Duplicate Workbook')
+		expect(confirming.primaryActionLabel).toBe('Duplicate')
 
 		const landed: unknown[] = []
 		setRouter({ resolveHref: String, navigate: (to) => landed.push(to) })

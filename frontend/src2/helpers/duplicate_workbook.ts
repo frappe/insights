@@ -16,7 +16,7 @@ export function confirmDuplicateWorkbook(options: {
 	confirmDialog({
 		title: __('Duplicate Workbook'),
 		message: options.message,
-		primaryActionLabel: __('Duplicate Workbook'),
+		primaryActionLabel: __('Duplicate'),
 		// the dialog stays open until the copy is made, and shows a refusal in place
 		onSuccess: () =>
 			options.duplicate().then((copy) => {
