@@ -247,15 +247,13 @@ export function applyDateRule(value: any, rule: date_rules): boolean {
 				dateVal.getFullYear() === today.getFullYear()
 			)
 		case 'is_last_month':
-			const lastMonth = new Date(today)
-			lastMonth.setMonth(today.getMonth() - 1)
+			const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1)
 			return (
 				dateVal.getMonth() === lastMonth.getMonth() &&
 				dateVal.getFullYear() === lastMonth.getFullYear()
 			)
 		case 'is_next_month':
-			const nextMonth = new Date(today)
-			nextMonth.setMonth(today.getMonth() + 1)
+			const nextMonth = new Date(today.getFullYear(), today.getMonth() + 1, 1)
 			return (
 				dateVal.getMonth() === nextMonth.getMonth() &&
 				dateVal.getFullYear() === nextMonth.getFullYear()
@@ -297,13 +295,13 @@ export function applyRankRule(value: any, rule: rank_rules, allValues: number[])
 		case 'top_n':
 			return numericValues.slice(0, n).includes(numVal)
 		case 'bottom_n':
-			return numericValues.slice(-n).includes(numVal)
+			return n > 0 && numericValues.slice(-n).includes(numVal)
 		case 'top_percent':
 			const topCount = Math.ceil((n / 100) * numericValues.length)
 			return numericValues.slice(0, topCount).includes(numVal)
 		case 'bottom_percent':
 			const bottomCount = Math.ceil((n / 100) * numericValues.length)
-			return numericValues.slice(-bottomCount).includes(numVal)
+			return bottomCount > 0 && numericValues.slice(-bottomCount).includes(numVal)
 		case 'above_average':
 			return numVal > average
 		case 'below_average':
