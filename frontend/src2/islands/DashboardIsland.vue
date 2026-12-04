@@ -30,13 +30,17 @@ watchEffect(() => emit('title', shown.title || null))
 // No actions while the dashboard loads, or when it is Not Found or No Access. Emit a new array
 // each time: the host runs its own copy of Vue and cannot track our reactive
 // objects. An action with an `href` already holds the absolute Insights URL
-// that the island's router resolved.
+// that the island's router resolved. The host gets the bare icon name, and
+// formats it for its own icon set.
 watchEffect(() => {
 	const instance = body.value
 	if (!instance || shown.loading || shown.notFound || shown.noAccess) return emit('actions', [])
 	emit(
 		'actions',
-		instance.actions.map((action: DashboardAction) => ({ ...action })),
+		instance.actions.map((action: DashboardAction) => ({
+			...action,
+			icon: action.icon?.replace(/^lucide-/, ''),
+		})),
 	)
 })
 </script>

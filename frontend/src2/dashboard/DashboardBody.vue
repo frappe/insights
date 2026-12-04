@@ -53,15 +53,15 @@ const actions = computed(() => {
 	// of half-placed cards is not useful.
 	const reading = !props.dashboard.builder?.editing
 	return [
-		reading ? { label: __('Refresh'), icon: 'refresh-cw', onClick: refresh } : null,
+		reading ? { label: __('Refresh'), icon: 'lucide-refresh-cw', onClick: refresh } : null,
 		reading && !props.dashboard.failed
-			? { label: __('Export as PNG'), icon: 'download', onClick: exportImage }
+			? { label: __('Export as PNG'), icon: 'lucide-download', onClick: exportImage }
 			: null,
 		builderRoute
-			? { label: __('Edit'), icon: 'pencil', href: resolveHref(builderRoute) }
+			? { label: __('Edit'), icon: 'lucide-pencil', href: resolveHref(builderRoute) }
 			: null,
 		reading && props.dashboard.duplicate
-			? { label: __('Duplicate'), icon: 'copy', onClick: props.dashboard.duplicate }
+			? { label: __('Duplicate'), icon: 'lucide-copy', onClick: props.dashboard.duplicate }
 			: null,
 		...(props.dashboard.builder?.menuOptions || []),
 	].filter(Boolean) as DashboardAction[]

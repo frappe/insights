@@ -118,15 +118,15 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 							{
 								label: __('Compact Layout'),
 								icon: dashboard.doc.vertical_compact_layout
-									? 'check-square'
-									: 'square',
+									? 'lucide-check-square'
+									: 'lucide-square',
 								onClick: () =>
 									(dashboard.doc.vertical_compact_layout =
 										!dashboard.doc.vertical_compact_layout),
 							},
 							{
 								label: __('Reset Layout'),
-								icon: 'refresh-ccw',
+								icon: 'lucide-refresh-ccw',
 								onClick: dashboard.discardEditing,
 							},
 					  ]
@@ -135,7 +135,7 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 					  : [
 								{
 									label: __('Duplicate Dashboard'),
-									icon: 'copy-plus',
+									icon: 'lucide-copy-plus',
 									onClick: () => duplicateWorkbookItem(dashboard, 'dashboard'),
 								},
 					    ],

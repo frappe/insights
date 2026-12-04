@@ -244,7 +244,9 @@ export type DashboardCellProps = {
  *
  * An action has either `onClick` or `href`, never both. A page that can render
  * a link renders `href` as one; other pages navigate on click. `icon` is the
- * bare lucide name, and each page formats it for its own icon set.
+ * full `lucide-<name>` class, spelled out where the action is made: Tailwind
+ * emits a `lucide-*` class only where it reads the literal in source. The desk
+ * island reports the bare name, and its host formats it for its own icon set.
  *
  * The desk island reports the same shape, so a host outside Insights renders
  * its own header from this list.
