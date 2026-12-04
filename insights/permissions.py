@@ -255,7 +255,18 @@ def refuse_member_row_alone(row, method=None):
     )
 
 
-def validate_shareable_users(emails):
+def user_id_of(email: str) -> str | None:
+    """The ID of the user with this email, as the share pickers send it. Guest has none.
+
+    Only a string is looked up: a list would be read as a filter, such as
+    `["like", "a%"]`, and share with whoever it matched.
+    """
+    if not isinstance(email, str):
+        return None
+    return frappe.db.get_value("User", {"email": email.strip(), "name": ("!=", "Guest")})
+
+
+def validate_shareable_users(user_ids: dict):
     """Refuse to share content with anyone who is not an Insights user.
 
     A DocShare gives a named user the sharer's own access, and it extends down:
@@ -266,14 +277,15 @@ def validate_shareable_users(emails):
 
     The picker cannot always list the user. A user who may not look up others
     can still type an address, and it must name a real Insights user.
+    `user_ids` maps each address as sent to the user it names.
     """
-    if not emails:
+    if not user_ids:
         return
 
     # Administrator owns the workbooks an import creates, so it stays on their
     # share list when one of them is shared again
     shareable = get_insights_users() | {"Administrator"}
-    unknown = sorted(set(emails) - shareable)
+    unknown = sorted(str(email) for email, user in user_ids.items() if user not in shareable)
     if unknown:
         frappe.throw(
             frappe._("Cannot share with {0} - they are not an Insights user").format(", ".join(unknown)),

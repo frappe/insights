@@ -40,7 +40,7 @@ function addMember() {
 		return
 	}
 	currentTeam.value.team_members.push({
-		user: newMemberEmail.value,
+		user: userStore.getUser(newMemberEmail.value)?.name || newMemberEmail.value,
 	})
 	newMemberEmail.value = ''
 }
@@ -117,7 +117,11 @@ const activeTab = ref('Members')
 							<UserSelector
 								placeholder="Add members"
 								v-model="newMemberEmail"
-								:hide-users="currentTeam.team_members.map((u) => u.user)"
+								:hide-users="
+									currentTeam.team_members.map(
+										(u) => userStore.getUser(u.user)?.email || u.user,
+									)
+								"
 							/>
 						</div>
 						<Button

@@ -67,7 +67,7 @@ const picture = computed(
 	() => group.value?.picture ?? (current.value ? pictureOf(current.value.item) : undefined),
 )
 const badge = computed(() => stepBadge(openCount.value, group.value?.kind ?? 'note'))
-const sentenceFor = (row: Row) => sentenceOf(row.item, session.user.email, session.user.locale)
+const sentenceFor = (row: Row) => sentenceOf(row.item, session.user.user_id, session.user.locale)
 const sentence = computed(() => (current.value ? sentenceFor(current.value) : undefined))
 
 /** The row's button, unless it is a fix the reader may not apply, or one already applied. */
@@ -91,17 +91,18 @@ const person = computed(() => {
 		PERSON_KEYS.flatMap((key) => [row.item.data?.[key]].flat()).filter(
 			(user): user is string =>
 				typeof user === 'string' &&
-				user !== session.user.email &&
+				user !== session.user.user_id &&
 				Boolean(row.item.people?.[user]),
 		)
-	let email = current.value ? named(current.value)[0] : undefined
-	if (!email) {
+	let user = current.value ? named(current.value)[0] : undefined
+	if (!user) {
 		const counts = new Map<string, number>()
-		for (const user of allRows.flatMap(named)) counts.set(user, (counts.get(user) ?? 0) + 1)
-		email = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+		for (const name of allRows.flatMap(named)) counts.set(name, (counts.get(name) ?? 0) + 1)
+		user = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
 	}
 	const people = Object.assign({}, ...allRows.map((row) => row.item.people ?? {}))
-	if (email) return { email, full_name: people[email]?.full_name ?? email }
+	if (user)
+		return { email: people[user]?.email || user, full_name: people[user]?.full_name ?? user }
 	const full_name = [session.user.first_name, session.user.last_name].filter(Boolean).join(' ')
 	return { email: session.user.email, full_name: full_name || session.user.email }
 })

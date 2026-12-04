@@ -5,7 +5,6 @@ import Toggle from '../../components/Toggle.vue'
 import { waitUntil, wheneverChanges } from '../../helpers'
 import session from '../../session'
 import { __ } from '../../translation'
-import useUserStore from '../../users/users'
 import { workbookKey } from '../../workbook/workbook_key'
 import useAlertStore, { cronRefusal } from '../alert'
 import { Query } from '../query'
@@ -43,17 +42,16 @@ wheneverChanges(
 	{ deep: true },
 )
 
-const userStore = useUserStore()
 // Saving a new or disabled alert enables it. An alert runs as the user who
 // enabled it.
 const runsAs = computed(() => {
 	const enabler = alert.islocal || alert.doc.disabled ? '' : alert.doc.permission_user
-	if (!enabler || enabler === session.user.email) {
+	if (!enabler || enabler === session.user.user_id) {
 		return __('Runs as you, so it sends the rows you can see.')
 	}
 	return __(
 		'Runs as {0}, so it sends the rows they can see.',
-		userStore.getName(enabler) || enabler,
+		alert.doc.permission_user_name || enabler,
 	)
 })
 

@@ -140,7 +140,7 @@ def get_dashboards() -> list[dict]:
     ]
     _enrich_dashboards(dashboards)
     for dashboard in dashboards:
-        dashboard.owner_name = frappe.utils.get_fullname(dashboard.pop("owner"))
+        dashboard.pop("owner")
         for field in (
             "workbook",
             "workbook_title",

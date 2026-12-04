@@ -326,7 +326,7 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
         update_share_permissions(
             workbook.name,
             [
-                {"user": "Administrator", "read": 1, "write": 1},
+                {"user": frappe.db.get_value("User", "Administrator", "email"), "read": 1, "write": 1},
                 {"user": USER_1, "read": 1, "write": 0},
             ],
         )
@@ -354,7 +354,10 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
 
         def echoed(**access):
             shown = get_share_permissions(workbook.name)["user_permissions"]
-            return [{**permission, **access.get(permission["user"], {})} for permission in shown]
+            return [
+                {**permission, "user": permission["email"], **access.get(permission["email"], {})}
+                for permission in shown
+            ]
 
         with self.as_user(USER_1):
             update_share_permissions(workbook.name, [*echoed(), {"user": USER_2, "read": 1, "write": 0}])

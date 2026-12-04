@@ -90,6 +90,7 @@ class InsightsQueryv3(Document):
 
         d = super().as_dict(*args, **kwargs)
         d.read_only = not can_write(self)
+        d.owner_name = self.owner and frappe.utils.get_fullname(self.owner)
         return d
 
     def before_rename(self, old_name, new_name, merge=False):
