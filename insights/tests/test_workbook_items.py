@@ -212,9 +212,12 @@ class TestDuplicate(InsightsIntegrationTestCase):
             {"type": "limit", "limit": 5},
         ]
         query = create_test_query(OWNER, self.workbook, title="Duplicate Source Query", operations=operations)
+        frappe.db.set_value(DT.QUERY, query.name, {"kept_for_desk": 1, "old_name": "old-query"})
 
-        with self.as_user(OWNER):
-            copy_name = frappe.get_doc(DT.QUERY, query.name).duplicate()
+        # the browser sends its own copy of the document, which may be stale
+        sent = {"doctype": DT.QUERY, "name": query.name, "title": "Stale", "operations": []}
+        with self.as_user(OWNER), as_http_request():
+            copy_name = run_doc_method("duplicate", frappe.as_json(sent))
 
         copy = frappe.get_doc(DT.QUERY, copy_name)
 
@@ -222,6 +225,9 @@ class TestDuplicate(InsightsIntegrationTestCase):
         self.assertEqual(copy.title, "Duplicate Source Query (Copy)")
         self.assertEqual(copy.workbook, self.workbook)
         self.assertEqual(frappe.parse_json(copy.operations), operations)
+        # a link by the old name opens the original, and the copy is not kept only for desk
+        self.assertIsNone(copy.old_name)
+        self.assertFalse(copy.kept_for_desk)
 
         # the copy runs on its own: the same columns, under the pipeline's own limit
         result = execute_test_query(copy_name)
@@ -238,9 +244,11 @@ class TestDuplicate(InsightsIntegrationTestCase):
         config = {"x_axis": {"dimension": {"column_name": "status"}}, "limit": 10}
         chart.config = config
         chart.save()
+        frappe.db.set_value(DT.CHART, chart.name, {"kept_for_desk": 1, "old_name": "old-chart"})
 
-        with self.as_user(OWNER):
-            copy_name = frappe.get_doc(DT.CHART, chart.name).duplicate()
+        sent = {"doctype": DT.CHART, "name": chart.name, "title": "Stale", "config": {}}
+        with self.as_user(OWNER), as_http_request():
+            copy_name = run_doc_method("duplicate", frappe.as_json(sent))
 
         copy = frappe.get_doc(DT.CHART, copy_name)
 
@@ -250,6 +258,8 @@ class TestDuplicate(InsightsIntegrationTestCase):
         self.assertEqual(copy.query, query.name)
         self.assertEqual(copy.chart_type, chart.chart_type)
         self.assertEqual(frappe.parse_json(copy.config), frappe.parse_json(chart.config))
+        self.assertIsNone(copy.old_name)
+        self.assertFalse(copy.kept_for_desk)
 
     # @feature dashboard.duplicate
     def test_a_duplicated_dashboard_shows_the_same_charts_and_filters_under_a_copy_title(self):
