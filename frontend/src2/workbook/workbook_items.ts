@@ -57,16 +57,26 @@ const duplicatedMessage = {
 	dashboard: () => __('Dashboard duplicated'),
 }
 
-export function duplicateWorkbookItem(item: WorkbookItem, type: WorkbookItemType) {
+export async function duplicateWorkbookItem(item: WorkbookItem, type: WorkbookItemType) {
+	if (!(await saveEdits(item))) return
 	const workbook = useWorkbook(item.doc.workbook)
-	// The server copies the saved item, so an edit still waiting for autosave is
-	// saved first. A reader's edits are never saved, and they may not duplicate.
-	const saved = item.isdirty && !item.doc.read_only ? item.save() : Promise.resolve()
-	return saved
-		.then(() => item.call('duplicate'))
+	return item
+		.call('duplicate')
 		.then((newName: string) => {
 			toast.success(duplicatedMessage[type]())
 			router.push(`/workbook/${item.doc.workbook}/${type}/${newName}`)
 		})
 		.then(workbook.load)
+}
+
+// The server copies the saved item, so an edit still waiting for autosave is
+// saved first. A save already in flight is only waited for, so a second one
+// sends what came after it. Still dirty means the save failed, and the copy
+// would miss the edit. A reader's edits are never saved.
+async function saveEdits(item: WorkbookItem) {
+	if (item.doc.read_only) return true
+	for (let attempt = 0; attempt < 2 && item.isdirty; attempt++) {
+		await item.save()
+	}
+	return !item.isdirty
 }

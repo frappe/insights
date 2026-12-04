@@ -11,15 +11,20 @@ vi.mock('frappe-ui', async (original) => ({
 vi.mock('../router', () => ({ default: { push: () => {} } }))
 vi.mock('./workbook', () => ({ default: () => ({ load: () => {} }) }))
 
-function item(state: { isdirty: boolean; read_only?: boolean }) {
+type State = { isdirty: boolean; read_only?: boolean; saves?: boolean[] }
+
+// `saves` says, save by save, whether the item is still dirty after it
+function item(state: State) {
 	const sent: string[] = []
-	return {
+	const saves = [...(state.saves || [false])]
+	const it = {
 		sent,
 		isloaded: true,
 		isdirty: state.isdirty,
 		doc: { name: 'q-1', title: 'Sales', workbook: 'wb-1', read_only: state.read_only },
 		save: () => {
 			sent.push('save')
+			it.isdirty = saves.shift() ?? it.isdirty
 			return Promise.resolve()
 		},
 		call: (method: string) => {
@@ -27,6 +32,7 @@ function item(state: { isdirty: boolean; read_only?: boolean }) {
 			return Promise.resolve('q-2')
 		},
 	}
+	return it
 }
 
 describe('duplicating a workbook item', () => {
@@ -44,5 +50,17 @@ describe('duplicating a workbook item', () => {
 		const read = item({ isdirty: true, read_only: true })
 		await duplicateWorkbookItem(read, 'dashboard')
 		expect(read.sent).toEqual(['duplicate'])
+	})
+
+	// @feature query.duplicate charts.duplicate dashboard.duplicate
+	it('sends an edit made during a save in flight, and copies nothing while an edit stays unsaved', async () => {
+		// the first save only waited for the one in flight
+		const during = item({ isdirty: true, saves: [true, false] })
+		await duplicateWorkbookItem(during, 'query')
+		expect(during.sent).toEqual(['save', 'save', 'duplicate'])
+
+		const failing = item({ isdirty: true, saves: [true, true] })
+		await duplicateWorkbookItem(failing, 'chart')
+		expect(failing.sent).toEqual(['save', 'save'])
 	})
 })

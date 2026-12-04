@@ -16,6 +16,7 @@ from frappe.utils.html_utils import sanitize_html
 from frappe.website.utils import cleanup_page_name
 
 from insights import standard
+from insights.decorators import insights_whitelist
 from insights.insights.doctype.insights_chart_v3.chart_query import (
     config_filter_group,
     derive_operations,
@@ -243,7 +244,7 @@ class InsightsDashboardv3(Document):
         standard.export_member(self)
         delete_preview_file(self.name)
 
-    @frappe.whitelist(methods=["POST"])
+    @insights_whitelist(methods=["POST"])
     def duplicate(self):
         """Copy this dashboard into its workbook. The copy shows the same charts.
 
