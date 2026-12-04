@@ -861,8 +861,15 @@ class InsightsQueryv3(Document):
 
     @insights_whitelist()
     def duplicate(self):
-        new_query = frappe.copy_doc(self)
-        new_query.title = f"{self.title} (Copy)"
+        # `self` is built from the request body (`insights.api.run_doc_method`),
+        # so the copy is made from the stored row. `variables` is `no_copy` for
+        # its secrets, but a copy keeps the rows, so the other `no_copy` field
+        # is cleared here instead.
+        stored = frappe.get_doc(self.doctype, self.name)
+        new_query = frappe.copy_doc(stored)
+        new_query.title = f"{stored.title} (Copy)"
+        new_query.kept_for_desk = 0
+        new_query.old_name = None
         new_query.insert()
         return new_query.name
 

@@ -169,11 +169,31 @@ function asText(html: string) {
 		.replace(/&amp;/g, '&')
 }
 
+// A server's answer the reader has seen as a toast. It still rejects, so the
+// caller's next step does not run, but it needs no second report in the
+// console. A bug in the client keeps its stack trace there.
+const shownErrors = new WeakSet<object>()
+
 export function showErrorToast(err: Error, raise: false): void
 export function showErrorToast(err: Error, raise?: true): never
 export function showErrorToast(err: Error, raise = true) {
 	toast.error(getErrorMessage(err))
-	if (raise) throw err
+	if (!raise) return
+	if (isServerAnswer(err)) shownErrors.add(err)
+	throw err
+}
+
+// frappe-ui's request error carries the response's status or exception type
+function isServerAnswer(err: unknown): err is object {
+	return !!err && typeof err === 'object' && ('status' in err || 'exc_type' in err)
+}
+
+export function wasShown(err: unknown) {
+	return !!err && typeof err === 'object' && shownErrors.has(err)
+}
+
+export function dropShownRejection(event: PromiseRejectionEvent) {
+	if (wasShown(event.reason)) event.preventDefault()
 }
 
 export function downloadImage(element: HTMLElement, filename: string, scale = 2, options = {}) {
