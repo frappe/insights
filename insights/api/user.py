@@ -4,6 +4,7 @@
 from urllib.parse import quote
 
 import frappe
+from frappe.rate_limiter import rate_limit
 from frappe.utils import split_emails, validate_email_address
 from frappe.utils.user import get_users_with_role
 
@@ -241,8 +242,8 @@ def add_insights_user(user: str):
     raise NotImplementedError
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - an invitee follows this link before they have
-# an account, so it cannot require a session
+@frappe.whitelist(allow_guest=True, methods=["GET"])  # nosemgrep - an invitee has no account yet, so no session  # fmt: skip
+@rate_limit(limit=10, seconds=60)
 def accept_invitation(key: str):
     if not key:
         frappe.throw("Invalid or expired key")

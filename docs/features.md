@@ -346,6 +346,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | shared.missing-link | A link to a chart that cannot be read says so instead of loading forever. |
 | shared.currency-for-guest | A visitor sees amounts in the site's currency symbol. |
 | shared.read-once | Several cards showing one chart under the same filters ask the server once. |
+| shared.guest-rate-limit | A visitor's reads are rate limited by IP. A signed-in reader gets ten times the limit, counted per user where Frappe can. The server's image browser is not counted. |
 
 ## desk
 

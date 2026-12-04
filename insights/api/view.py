@@ -18,6 +18,7 @@ server decides what runs.
 """
 
 import inspect
+from functools import wraps
 
 import frappe
 from frappe import _
@@ -62,7 +63,42 @@ from insights.resolver import (
 QUERY = "Insights Query v3"
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+# Frappe v15 and early v16 limit by IP only. A Frappe that old cannot capture a
+# whole page either, so there the draw refuses before it starts a browser.
+PER_USER = {"user_based": True} if "user_based" in inspect.signature(rate_limit).parameters else {}
+
+# a signed-in reader is one person; a guest's IP may be many
+SIGNED_IN_FACTOR = 10
+
+
+def read_rate_limit(guest_limit: int):
+    """Limit a guest to `guest_limit` calls a minute from one IP.
+
+    A signed-in reader gets ten times that, counted per user, because an office
+    shares one IP. On a Frappe that counts only by IP they are not counted. Nor
+    is the server's own browser drawing a dashboard image, which arrives as
+    Guest with a preview key.
+    """
+
+    def limit():
+        return guest_limit if frappe.session.user == "Guest" else guest_limit * SIGNED_IN_FACTOR
+
+    def decorate(fn):
+        limited = rate_limit(limit=limit, seconds=60, **PER_USER)(fn)
+
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            if get_preview_key() or (frappe.session.user != "Guest" and not PER_USER):
+                return fn(*args, **kwargs)
+            return limited(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(dict)
 def get_dashboard(dashboard: str, surface: str | None = None):
     """A dashboard with what a View needs: its layout, and what the reader may do with it.
@@ -178,11 +214,6 @@ def get_dashboard_preview(dashboard: str):
     )
 
 
-# Frappe v15 and early v16 limit by IP only. A Frappe that old cannot capture a
-# whole page either, so there the draw refuses before it starts a browser.
-PER_USER = {"user_based": True} if "user_based" in inspect.signature(rate_limit).parameters else {}
-
-
 # POST, as every new endpoint: its CSRF token keeps another site from making a
 # signed-in reader's browser start a render here
 @frappe.whitelist(methods=["POST"])
@@ -211,7 +242,8 @@ def get_dashboard_image(dashboard: str, filters: dict | str | None = None, width
 MIN_IMAGE_WIDTH, MAX_IMAGE_WIDTH = 320, 2560
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 def get_chart(chart: str, dashboard: str | None = None):
     """A chart's rendering config. The query behind it stays on the server."""
     doc = frappe.get_doc(CHART, resolve_chart(chart, dashboard))
@@ -219,7 +251,8 @@ def get_chart(chart: str, dashboard: str | None = None):
     return {**present_chart(doc), "can_write": can_write(doc)}
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(600)
 @answers_refusal(lambda: {"columns": [], "rows": [], "executed_at": frappe.utils.now()})
 def get_chart_data(
     chart: str,
@@ -247,7 +280,8 @@ def get_chart_data(
     return chart_answer(doc, adhoc_filters, card_filters, force, page, order_by)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 def get_chart_count(
     chart: str,
     dashboard: str | None = None,
@@ -266,6 +300,7 @@ def get_chart_count(
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep - a reader stops only their own requests
+@read_rate_limit(120)
 def cancel_queries(request_ids: list[str] | str):
     """Stop the queries the reader's requests `request_ids` run: the reader left
     the dashboard, changed its filters or reloaded the page.
@@ -278,7 +313,8 @@ def cancel_queries(request_ids: list[str] | str):
     cancel(frappe.parse_json(request_ids) or [])
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(30)
 def download_chart_rows(
     chart: str,
     dashboard: str | None = None,
@@ -361,7 +397,8 @@ def chart_answer(
     }
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: {"columns": [], "rows": []})
 def get_drill_data(
     chart: str,
@@ -432,7 +469,8 @@ def get_drill_data(
     return answer
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(30)
 def download_drill_rows(
     chart: str,
     dashboard: str | None = None,
@@ -464,7 +502,8 @@ def download_drill_rows(
     )
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(list)
 def get_drill_rows_values(
     chart: str,
@@ -497,7 +536,8 @@ def get_drill_rows_values(
     )
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: None)
 def get_drill_rows_range(
     chart: str,
@@ -577,7 +617,8 @@ def routed_filters(chart: str, dashboard: str | None, filters: dict | None) -> d
     return route_filters(items, chart, filters)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(list)
 def get_filter_values(
     dashboard: str,
@@ -615,7 +656,8 @@ def get_filter_values(
     return doc.lookup_filter(filter_name, values, missing=not_found)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: None)
 def get_filter_range(dashboard: str, filter_name: str, filters: dict | None = None):
     """The range a filter on this dashboard shows.
@@ -632,7 +674,8 @@ def get_filter_range(dashboard: str, filter_name: str, filters: dict | None = No
     return doc.lookup_filter(filter_name, column_range, missing=not_found)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(list)
 def get_card_values(
     chart: str,
@@ -658,7 +701,8 @@ def get_card_values(
         )
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: None)
 def get_card_range(chart: str, column: str, dashboard: str | None = None):
     """The range shown by the reader's own filter on one card, narrowed like `get_card_values`."""

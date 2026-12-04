@@ -109,6 +109,9 @@ jobs:
           pilot -b frappe-bench set-bench-config mariadb_port 3306
           pilot -b frappe-bench set-bench-config mariadb_admin_user root
           pilot -b frappe-bench set-bench-config mariadb_password "$DB_ROOT_PASSWORD"
+          # Lite mode restarts the server after 5000 requests; the e2e suite makes about 10000, and a request during the restart is refused.
+          sed -i 's/^restart_after_requests = .*/restart_after_requests = 0/' "$BENCH_PATH/bench.toml"
+          grep -qx 'restart_after_requests = 0' "$BENCH_PATH/bench.toml"
           pilot -b frappe-bench init
           printf '[client]\nskip-ssl\n' > ~/.my.cnf
           mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL character_set_server = 'utf8mb4'"
