@@ -5,7 +5,11 @@ import { nextTick } from 'vue'
 // Otherwise the watcher resends the refused payload on every later edit, and no
 // later edit reaches the server.
 
-const answers: { get?: () => Promise<any>; update?: (args: any) => Promise<any> } = {}
+const answers: {
+	get?: () => Promise<any>
+	update?: (args: any) => Promise<any>
+	call?: () => Promise<any>
+} = {}
 const toasted = vi.hoisted(() => [] as string[])
 let inserted = 0
 
@@ -28,11 +32,15 @@ vi.mock('frappe-ui', async () => ({
 		if (method === 'frappe.client.set_value') {
 			return answers.update!(args)
 		}
+		if (method === 'insights.api.run_doc_method' && answers.call) {
+			return answers.call()
+		}
 		return Promise.resolve({})
 	},
 	toast: { error: (message: string) => toasted.push(message) },
 }))
 
+import { dropShownRejection } from './index'
 import useDocumentResource from './resource'
 
 async function settled() {
@@ -160,5 +168,23 @@ describe('two documents opened from one default', () => {
 		first.doc.config.x_axis = { dimension: { column_name: 'status' } }
 
 		expect(second.doc.config).toEqual({})
+	})
+})
+
+describe('a doc method the server refuses', () => {
+	// @feature workbook.refused-action
+	it('shows the refusal as one toast and nothing else', async () => {
+		const chart = await autosavedChart()
+		toasted.length = 0
+		answers.call = () => Promise.reject(refusal())
+
+		const failure = await chart.call('duplicate').catch((e: unknown) => e)
+
+		expect(toasted).toEqual(['You do not have permission'])
+		// the caller's next step must not run, so it still rejects, and the page
+		// drops the rejection instead of logging it as uncaught
+		const event = { reason: failure, preventDefault: vi.fn() }
+		dropShownRejection(event as unknown as PromiseRejectionEvent)
+		expect(event.preventDefault).toHaveBeenCalled()
 	})
 })

@@ -169,11 +169,25 @@ function asText(html: string) {
 		.replace(/&amp;/g, '&')
 }
 
+// An error the reader has seen as a toast. It still rejects, so the caller's
+// next step does not run, but it needs no second report in the console.
+const shownErrors = new WeakSet<object>()
+
 export function showErrorToast(err: Error, raise: false): void
 export function showErrorToast(err: Error, raise?: true): never
 export function showErrorToast(err: Error, raise = true) {
 	toast.error(getErrorMessage(err))
-	if (raise) throw err
+	if (!raise) return
+	if (err && typeof err === 'object') shownErrors.add(err)
+	throw err
+}
+
+export function wasShown(err: unknown) {
+	return !!err && typeof err === 'object' && shownErrors.has(err)
+}
+
+export function dropShownRejection(event: PromiseRejectionEvent) {
+	if (wasShown(event.reason)) event.preventDefault()
 }
 
 export function downloadImage(element: HTMLElement, filename: string, scale = 2, options = {}) {

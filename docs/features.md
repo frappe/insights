@@ -310,6 +310,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | workbook.home-recent | The workbook list puts the workbook modified last first. |
 | workbook.open-in-desk | An admin opens a workbook in Desk. A chart goes to desk through Show in Desk. |
 | workbook.read-only-shield | A viewer sees the workbook marked read-only. |
+| workbook.refused-action | An action on a query, chart or dashboard that the server refuses shows the reason as one toast, and the console reports no uncaught error. |
 
 ## standard
 
