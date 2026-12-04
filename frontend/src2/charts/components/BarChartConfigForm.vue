@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { BarChartConfig, Series, YAxisBar } from '../../types/chart.types'
+import { BarChartConfig, Series, SplitBy, XAxis, YAxisBar } from '../../types/chart.types'
 import { ColumnOption, DimensionOption } from '../../types/query.types'
 import { takesTrendLine } from '../adapter/axis'
 import { hasBarsOnBothAxes } from '../helpers'
@@ -19,9 +19,9 @@ const props = defineProps<{
 const config = defineModel<BarChartConfig>({
 	required: true,
 	default: () => ({
-		x_axis: {},
-		y_axis: {},
-		split_by: {},
+		x_axis: {} as XAxis,
+		y_axis: {} as YAxisBar,
+		split_by: {} as SplitBy,
 	}),
 })
 

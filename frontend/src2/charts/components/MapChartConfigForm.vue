@@ -2,7 +2,13 @@
 import { computed, inject, ref, watch } from 'vue'
 import { __ } from '../../translation'
 import { MapChartConfig } from '../../types/chart.types'
-import { DimensionOption, ColumnOption, QueryResult } from '../../types/query.types'
+import {
+	ColumnOption,
+	Dimension,
+	DimensionOption,
+	Measure,
+	QueryResult,
+} from '../../types/query.types'
 import InlineFormControlLabel from '../../components/InlineFormControlLabel.vue'
 import DimensionPicker from './DimensionPicker.vue'
 import MeasurePicker from './MeasurePicker.vue'
@@ -27,8 +33,8 @@ const props = defineProps<{
 const config = defineModel<MapChartConfig>({
 	required: true,
 	default: () => ({
-		location_column: {},
-		value_column: {},
+		location_column: {} as Dimension,
+		value_column: {} as Measure,
 		map_type: 'world',
 	}),
 })
