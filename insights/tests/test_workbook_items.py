@@ -7,6 +7,7 @@ access covers it.
 """
 
 import frappe
+from frappe.utils.password import get_decrypted_password
 
 from insights.api import run_doc_method
 from insights.api.workbooks import create_folder, update_sort_orders
@@ -212,6 +213,9 @@ class TestDuplicate(InsightsIntegrationTestCase):
             {"type": "limit", "limit": 5},
         ]
         query = create_test_query(OWNER, self.workbook, title="Duplicate Source Query", operations=operations)
+        with self.as_user(OWNER):
+            query.append("variables", {"variable_name": "token", "variable_value": "s3cret"})
+            query.save()
         frappe.db.set_value(DT.QUERY, query.name, {"kept_for_desk": 1, "old_name": "old-query"})
 
         # the browser sends its own copy of the document, which may be stale
@@ -228,6 +232,13 @@ class TestDuplicate(InsightsIntegrationTestCase):
         # a link by the old name opens the original, and the copy is not kept only for desk
         self.assertIsNone(copy.old_name)
         self.assertFalse(copy.kept_for_desk)
+        # the copy names the variable, and its author fills in the secret again
+        self.assertEqual([row.variable_name for row in copy.variables], ["token"])
+        self.assertIsNone(
+            get_decrypted_password(
+                "Insights Query Variable", copy.variables[0].name, "variable_value", raise_exception=False
+            )
+        )
 
         # the copy runs on its own: the same columns, under the pipeline's own limit
         result = execute_test_query(copy_name)

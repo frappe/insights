@@ -13,7 +13,9 @@ type WorkbookItemType = 'query' | 'chart' | 'dashboard'
 
 type WorkbookItem = {
 	isloaded: boolean
-	doc: { name: string; title: string; workbook: string }
+	isdirty: boolean
+	doc: { name: string; title: string; workbook: string; read_only?: boolean }
+	save: () => Promise<any>
 	call: (method: string) => Promise<any>
 }
 
@@ -57,8 +59,11 @@ const duplicatedMessage = {
 
 export function duplicateWorkbookItem(item: WorkbookItem, type: WorkbookItemType) {
 	const workbook = useWorkbook(item.doc.workbook)
-	return item
-		.call('duplicate')
+	// The server copies the saved item, so an edit still waiting for autosave is
+	// saved first. A reader's edits are never saved, and they may not duplicate.
+	const saved = item.isdirty && !item.doc.read_only ? item.save() : Promise.resolve()
+	return saved
+		.then(() => item.call('duplicate'))
 		.then((newName: string) => {
 			toast.success(duplicatedMessage[type]())
 			router.push(`/workbook/${item.doc.workbook}/${type}/${newName}`)
