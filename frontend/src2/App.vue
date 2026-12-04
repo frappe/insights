@@ -15,7 +15,7 @@
 		</div>
 
 		<template>
-			<component v-for="dialog in dialogs" :is="dialog" :key="dialog.id" />
+			<component v-for="dialog in dialogs" :is="dialog" :key="dialog.key" />
 		</template>
 
 		<UpgradeWizard v-if="session.isAuthorized && !isGuestView" />

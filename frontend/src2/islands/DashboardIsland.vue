@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { ToastProvider } from 'frappe-ui'
 import { ref, watchEffect } from 'vue'
 import DashboardBody from '../dashboard/DashboardBody.vue'
 import DashboardItemView from '../dashboard/DashboardItemView.vue'
 import StaticGridLayout from '../dashboard/StaticGridLayout.vue'
 import { useDashboardView, type DashboardAction, type HostAction } from '../dashboard/view'
 import { dialogs } from '../helpers/confirm_dialog'
+import { useDialogHost } from './dialog_host'
 import { placedDashboard, type DashboardPlacement } from './placement'
 
 // A dashboard inside a host page. The island renders the dashboard body only,
@@ -23,6 +25,10 @@ const emit = defineEmits<{
 const shown = useDashboardView(() => placedDashboard(props), 'desk')
 
 const body = ref<InstanceType<typeof DashboardBody>>()
+
+// an action's confirm and its result, such as Duplicate's: the host has no
+// Insights app to show them
+const hostsDialogs = useDialogHost()
 
 // There is no title while the dashboard loads, or when it is Not Found or No
 // Access. The host then keeps its current page title.
@@ -53,6 +59,8 @@ watchEffect(() => {
 		:grid="StaticGridLayout"
 		:cell="DashboardItemView"
 	/>
-	<!-- an action's confirm, such as Duplicate's: the host has no Insights app to show it -->
-	<component v-for="(dialog, i) in dialogs" :is="dialog" :key="i" />
+	<template v-if="hostsDialogs">
+		<component v-for="dialog in dialogs" :is="dialog" :key="dialog.key" />
+		<ToastProvider />
+	</template>
 </template>

@@ -31,7 +31,7 @@
 </template>
 <script setup lang="ts">
 import { Button, Dialog, ErrorMessage, FormControl } from 'frappe-ui'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 // `<script setup>`, so each component is imported: a desk island registers no
 // global components, and Duplicate's confirm shows there too
@@ -42,6 +42,7 @@ const props = defineProps<{
 	fields?: any[]
 	onSuccess: (context: { hide: () => void; values: Record<string, any> }) => any
 	primaryActionLabel?: string
+	onClose?: () => void
 }>()
 
 const show = ref(true)
@@ -52,6 +53,8 @@ const values = ref<Record<string, any>>({})
 function hide() {
 	show.value = false
 }
+
+watch(show, (open) => !open && props.onClose?.())
 
 function onConfirm() {
 	error.value = null
