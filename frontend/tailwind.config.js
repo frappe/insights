@@ -14,6 +14,7 @@ export default {
 		'lucide-pencil',
 		'lucide-check-square',
 		'lucide-square',
+		'lucide-copy-plus',
 	],
 	content: [
 		'./index.html',

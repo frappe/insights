@@ -268,6 +268,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | dashboard.item-layout-ids | Save gives an item with no grid cell, part of one or one the grid cannot read its type's size at the left, below the others; a Number chart gets one card's width. An item whose cell id an earlier item holds gets a new id. |
 | dashboard.reset-layout | A user discards unsaved layout changes. |
 | dashboard.rename | A user renames a dashboard. |
+| dashboard.duplicate | A user who may edit the workbook duplicates a dashboard in it; the copy shows the same charts, filters and layout. |
 | dashboard.refresh | A reader reloads a dashboard's chart data, with or without the cache. |
 | dashboard.card-follows-edits | A card re-renders after its chart's config or its query was edited while the dashboard was closed. |
 | dashboard.export-png | A user downloads a dashboard as a PNG. |

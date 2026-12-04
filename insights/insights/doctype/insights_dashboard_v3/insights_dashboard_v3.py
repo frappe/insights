@@ -243,6 +243,32 @@ class InsightsDashboardv3(Document):
         standard.export_member(self)
         delete_preview_file(self.name)
 
+    @frappe.whitelist(methods=["POST"])
+    def duplicate(self):
+        """Copy this dashboard into its workbook. The copy shows the same charts.
+
+        It starts at Private, for the reason `InsightsChartv3.duplicate` gives.
+        The links that resolve to the original (`route`, `old_name`,
+        `share_link`) are cleared, so the copy gets a route from its own title.
+        The preview file is the original's, and goes when the original goes.
+        """
+        from insights.permissions import PRIVATE
+
+        # `self` is built from the request body (`insights.api.run_doc_method`),
+        # so the copy is made from the stored row
+        stored = frappe.get_doc(self.doctype, self.name)
+        # honour `no_copy`: a copy of a dashboard kept only for desk is the site's own
+        new_dashboard = frappe.copy_doc(stored, ignore_no_copy=False)
+        new_dashboard.title = f"{stored.title} (Copy)"
+        new_dashboard.visibility = PRIVATE
+        new_dashboard.set("visible_to_roles", [])
+        new_dashboard.route = None
+        new_dashboard.old_name = None
+        new_dashboard.share_link = None
+        new_dashboard.preview_image = None
+        new_dashboard.insert()
+        return new_dashboard.name
+
     @frappe.whitelist()
     def track_view(self, surface: str | None = None):
         view_log = frappe.qb.DocType("View Log")

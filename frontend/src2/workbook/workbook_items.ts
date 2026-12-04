@@ -49,12 +49,18 @@ export function mirrorTitleToWorkbook(item: WorkbookItem, type: WorkbookItemType
 	})
 }
 
-export function duplicateWorkbookItem(item: WorkbookItem, type: 'query' | 'chart') {
+const duplicatedMessage = {
+	query: () => __('Query duplicated'),
+	chart: () => __('Chart duplicated'),
+	dashboard: () => __('Dashboard duplicated'),
+}
+
+export function duplicateWorkbookItem(item: WorkbookItem, type: WorkbookItemType) {
 	const workbook = useWorkbook(item.doc.workbook)
 	return item
 		.call('duplicate')
 		.then((newName: string) => {
-			toast.success(type === 'chart' ? __('Chart duplicated') : __('Query duplicated'))
+			toast.success(duplicatedMessage[type]())
 			router.push(`/workbook/${item.doc.workbook}/${type}/${newName}`)
 		})
 		.then(workbook.load)

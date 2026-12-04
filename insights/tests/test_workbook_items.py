@@ -8,18 +8,21 @@ access covers it.
 
 import frappe
 
+from insights.api import run_doc_method
 from insights.api.workbooks import create_folder, update_sort_orders
 from insights.tests.base import InsightsIntegrationTestCase
 from insights.tests.factories import (
     DT,
     as_user,
     create_test_chart,
+    create_test_dashboard,
     create_test_query,
     create_test_workbook,
     delete_users,
     execute_test_query,
 )
 from insights.tests.permissions_utils import USER_1, USER_2, create_test_users
+from insights.tests.test_run_as_owner import as_http_request
 
 OWNER = USER_1
 OTHER = USER_2
@@ -247,6 +250,62 @@ class TestDuplicate(InsightsIntegrationTestCase):
         self.assertEqual(copy.query, query.name)
         self.assertEqual(copy.chart_type, chart.chart_type)
         self.assertEqual(frappe.parse_json(copy.config), frappe.parse_json(chart.config))
+
+    # @feature dashboard.duplicate
+    def test_a_duplicated_dashboard_shows_the_same_charts_and_filters_under_a_copy_title(self):
+        query = create_test_query(OWNER, self.workbook, title="Duplicate Dashboard Query")
+        chart = create_test_chart(OWNER, self.workbook, query=query.name, title="Duplicate Dashboard Chart")
+        items = [
+            {"id": "chart", "type": "chart", "chart": chart.name},
+            {"id": "text", "type": "text", "text": "<p>Notes</p>"},
+            {
+                "id": "filter",
+                "type": "filter",
+                "filter_name": "Status",
+                "filter_type": "String",
+                "links": {chart.name: f"`{query.name}`.`status`"},
+            },
+        ]
+        dashboard = create_test_dashboard(
+            OWNER, self.workbook, title="Duplicate Source Dashboard", items=items
+        )
+        frappe.db.set_value(DT.DASHBOARD, dashboard.name, {"kept_for_desk": 1, "visibility": "Everyone"})
+
+        # the browser sends its own copy of the document, which may be stale
+        sent = {"doctype": DT.DASHBOARD, "name": dashboard.name, "title": "Stale", "items": []}
+        with self.as_user(OWNER), as_http_request():
+            copy_name = run_doc_method("duplicate", frappe.as_json(sent))
+
+        copy = frappe.get_doc(DT.DASHBOARD, copy_name)
+
+        self.assertNotEqual(copy.name, dashboard.name)
+        self.assertEqual(copy.title, "Duplicate Source Dashboard (Copy)")
+        self.assertEqual(copy.workbook, self.workbook)
+        self.assertEqual(frappe.parse_json(copy.items), frappe.parse_json(dashboard.items))
+        self.assertEqual([row.chart for row in copy.linked_charts], [chart.name])
+        # the copy's route comes from its own title, not the original's
+        self.assertEqual(copy.route, "duplicate-source-dashboard-copy")
+        # a dashboard kept only for desk is dropped on export; its copy is not
+        self.assertFalse(copy.kept_for_desk)
+        # a new dashboard starts Private, whatever the original was shared with
+        self.assertEqual(copy.visibility, "Private")
+
+    # @feature dashboard.duplicate permissions.viewer-cannot-edit
+    def test_a_reader_who_may_not_edit_the_workbook_cannot_duplicate_its_dashboard(self):
+        dashboard = create_test_dashboard(OWNER, self.workbook, title="Duplicate Shared Dashboard")
+        frappe.share.add(DT.DASHBOARD, dashboard.name, user=OTHER, read=1, notify=0)
+
+        with self.as_user(OTHER):
+            readable = frappe.get_doc(DT.DASHBOARD, dashboard.name)
+            with self.assertRaises(frappe.PermissionError):
+                readable.duplicate()
+
+        self.assertEqual(
+            frappe.db.count(
+                DT.DASHBOARD, {"workbook": self.workbook, "title": "Duplicate Shared Dashboard (Copy)"}
+            ),
+            0,
+        )
 
 
 class TestRemove(InsightsIntegrationTestCase):
