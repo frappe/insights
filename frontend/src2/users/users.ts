@@ -43,13 +43,13 @@ async function searchUsers(search_term = '') {
 function getUser(user: string) {
 	return users.value.find((u) => u.name === user || u.email === user)
 }
-function getName(email: string) {
-	const user = getUser(email)
-	return user ? user.full_name || email : ''
+function getName(user: string) {
+	const u = getUser(user)
+	return u ? u.full_name || user : ''
 }
-function getImage(email: string) {
-	const user = getUser(email)
-	return user ? user.user_image : ''
+function getImage(user: string) {
+	const u = getUser(user)
+	return u ? u.user_image : ''
 }
 
 const sendingInvitation = ref(false)
