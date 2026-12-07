@@ -13,5 +13,5 @@ def get_alerts(query: str):
     )
     owner_names = full_names({alert.owner for alert in alerts})
     for alert in alerts:
-        alert.owner_name = owner_names.get(alert.owner, alert.owner)
+        alert.owner_name = owner_names.get(alert.owner) or alert.owner
     return alerts

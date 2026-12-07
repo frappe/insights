@@ -41,7 +41,7 @@ def get_all_data_sources():
     )
     owner_names = full_names({data_source.owner for data_source in data_sources})
     for data_source in data_sources:
-        data_source.owner_name = owner_names.get(data_source.owner, data_source.owner)
+        data_source.owner_name = owner_names.get(data_source.owner) or data_source.owner
     return data_sources
 
 

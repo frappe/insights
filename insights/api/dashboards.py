@@ -174,7 +174,7 @@ def _enrich_dashboards(dashboards):
     current = current_previews(list(same_rows))
     owner_names = full_names({dashboard.owner for dashboard in dashboards})
     for dashboard in dashboards:
-        dashboard["owner_name"] = owner_names.get(dashboard.owner, dashboard.owner)
+        dashboard["owner_name"] = owner_names.get(dashboard.owner) or dashboard.owner
         app = apps.get(dashboard.workbook)
         dashboard["shipped_by"] = app and standard.app_title(app)
         dashboard["shipped_by_logo"] = app and standard.app_logo_url(app)

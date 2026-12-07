@@ -355,7 +355,7 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
         def echoed(**access):
             shown = get_share_permissions(workbook.name)["user_permissions"]
             return [
-                {**permission, "user": permission["email"], **access.get(permission["email"], {})}
+                {**permission, "user": permission["email"], **(access.get(permission["email"]) or {})}
                 for permission in shown
             ]
 

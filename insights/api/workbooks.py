@@ -71,7 +71,7 @@ def get_workbooks(
     roles = _dashboard_roles(workbook_names)
     owner_names = full_names({workbook["owner"] for workbook in workbooks})
     for workbook in workbooks:
-        workbook["owner_name"] = owner_names.get(workbook["owner"], workbook["owner"])
+        workbook["owner_name"] = owner_names.get(workbook["owner"]) or workbook["owner"]
         workbook["data_sources"] = data_sources.get(workbook["name"], [])
         workbook["last_opened"] = last_opened.get(workbook["name"])
         app = apps.get(workbook["name"])
@@ -234,7 +234,7 @@ def update_share_permissions(
         {
             permission["user"]: user_ids[permission["user"]]
             for permission in user_permissions
-            if access_level(permission) > held.get(user_ids[permission["user"]], 0)
+            if access_level(permission) > (held.get(user_ids[permission["user"]]) or 0)
         }
     )
     user_permissions = [
