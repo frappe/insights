@@ -118,7 +118,7 @@ class InsightsUserInvitation(Document):
         self.accepted_at = frappe.utils.now()
         self.save(ignore_permissions=True)
 
-        return account_was_created
+        return user.name, account_was_created
 
     def create_user_if_not_exists(self):
         """The invited user, and whether this acceptance is what created it.

@@ -253,7 +253,7 @@ def accept_invitation(key: str):
         frappe.throw("Invalid or expired key")
 
     invitation = frappe.get_doc("Insights User Invitation", invitation_name)
-    account_was_created = invitation.accept()
+    user, account_was_created = invitation.accept()
     invitation.reload()
 
     if invitation.status != "Accepted":
@@ -270,9 +270,7 @@ def accept_invitation(key: str):
 
     # a new account has no password yet, so the invitation link is how the
     # invitee gets in the first time
-    frappe.local.login_manager.login_as(
-        frappe.db.get_value("User", {"email": invitation.email, "name": ("not in", frappe.STANDARD_USERS)})
-    )
+    frappe.local.login_manager.login_as(user)
     frappe.local.response["location"] = get_app_url()
 
 
