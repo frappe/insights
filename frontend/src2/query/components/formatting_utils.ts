@@ -290,18 +290,20 @@ export function applyRankRule(value: any, rule: rank_rules, allValues: number[])
 
 	const n = rule.value || 0
 	const average = numericValues.reduce((sum, val) => sum + val, 0) / numericValues.length
+	// The "How many" box takes any number, so a count keeps to 0..length rows.
+	const length = numericValues.length
+	const rows = (count: number) => Math.max(0, Math.min(length, Math.floor(count)))
+	const percentRows = rows(Math.ceil((n / 100) * length))
 	// todo: use custom expression
 	switch (rule.operator) {
 		case 'top_n':
-			return numericValues.slice(0, n).includes(numVal)
+			return numericValues.slice(0, rows(n)).includes(numVal)
 		case 'bottom_n':
-			return n > 0 && numericValues.slice(-n).includes(numVal)
+			return numericValues.slice(length - rows(n)).includes(numVal)
 		case 'top_percent':
-			const topCount = Math.ceil((n / 100) * numericValues.length)
-			return numericValues.slice(0, topCount).includes(numVal)
+			return numericValues.slice(0, percentRows).includes(numVal)
 		case 'bottom_percent':
-			const bottomCount = Math.ceil((n / 100) * numericValues.length)
-			return bottomCount > 0 && numericValues.slice(-bottomCount).includes(numVal)
+			return numericValues.slice(length - percentRows).includes(numVal)
 		case 'above_average':
 			return numVal > average
 		case 'below_average':

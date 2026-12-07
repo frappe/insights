@@ -114,6 +114,15 @@ describe('highlighting by rank', () => {
 	})
 
 	// @feature query.conditional-formatting
+	it('reads a negative or fractional count as whole rows in the column', () => {
+		expect(highlighted(rankRule('top_n', -2))).toEqual([])
+		expect(highlighted(rankRule('top_percent', -20))).toEqual([])
+		expect(highlighted(rankRule('bottom_n', 0.5))).toEqual([])
+		expect(highlighted(rankRule('bottom_n', 2.7))).toEqual([10, 20])
+		expect(highlighted(rankRule('top_n', 9))).toEqual(VALUES)
+	})
+
+	// @feature query.conditional-formatting
 	it('highlights the lowest values for a bottom rule', () => {
 		expect(highlighted(rankRule('bottom_n', 2))).toEqual([10, 20])
 		expect(highlighted(rankRule('bottom_percent', 40))).toEqual([10, 20])
