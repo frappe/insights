@@ -14,7 +14,7 @@ from insights.api.list_filters import (
     match_records,
 )
 from insights.decorators import insights_whitelist
-from insights.permissions import user_id_of, validate_shareable_users
+from insights.permissions import user_ids_of, validate_shareable_users
 from insights.telemetry import capture_share_granted
 from insights.utils import DocShare, full_names
 
@@ -224,7 +224,7 @@ def update_share_permissions(
         fields=["name", "user", "everyone", "read", "write"],
     )
 
-    user_ids = {permission["user"]: user_id_of(permission["user"]) for permission in user_permissions}
+    user_ids = user_ids_of([permission["user"] for permission in user_permissions])
     # The dialog posts back every share it showed, so validate only a new
     # person or a raised access level. Otherwise a kept share with someone who
     # has left Insights would block every later save. A removed person keeps a

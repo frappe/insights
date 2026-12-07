@@ -255,15 +255,24 @@ def refuse_member_row_alone(row, method=None):
     )
 
 
-def user_id_of(email: str) -> str | None:
-    """The ID of the user with this email, as the share pickers send it. Guest has none.
+def user_ids_of(emails: list) -> dict:
+    """The ID of the user with each email, as the share pickers send them, in one query.
 
-    Only a string is looked up: a list would be read as a filter, such as
-    `["like", "a%"]`, and share with whoever it matched.
+    An unknown email, and Guest's, map to None. Only strings are looked up:
+    anything else would end up in the query as a filter value.
     """
-    if not isinstance(email, str):
-        return None
-    return frappe.db.get_value("User", {"email": email.strip(), "name": ("!=", "Guest")})
+    found = dict(
+        frappe.get_all(
+            "User",
+            filters={
+                "email": ("in", [email for email in emails if isinstance(email, str)]),
+                "name": ("!=", "Guest"),
+            },
+            fields=["email", "name"],
+            as_list=True,
+        )
+    )
+    return {email: found.get(email) for email in emails}
 
 
 def validate_shareable_users(user_ids: dict):

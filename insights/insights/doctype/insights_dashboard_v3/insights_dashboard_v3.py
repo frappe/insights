@@ -659,13 +659,13 @@ class InsightsDashboardv3(Document):
         it, only the client's user picker stopped a share to a portal user, who
         could then download the owner's rows.
         """
-        from insights.permissions import user_id_of, validate_shareable_users
+        from insights.permissions import user_ids_of, validate_shareable_users
 
         if not frappe.has_permission("Insights Dashboard v3", ptype="share", doc=self.name):
             frappe.throw("You do not have permission to share this dashboard")
 
         data = frappe.parse_json(data)
-        user_ids = {email: user_id_of(email) for email in data.get("people_with_access") or []}
+        user_ids = user_ids_of(data.get("people_with_access") or [])
 
         existing_shares = frappe.get_all(
             "DocShare",
