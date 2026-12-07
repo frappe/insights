@@ -546,6 +546,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 
 | Slug | Feature |
 |---|---|
+| tooling.request-imports | Opening another Frappe app leaves Insights' analytics libraries unloaded until they are needed. |
 | tooling.workbook-skill-verify | The workbook skill's verify step reads a chart config the way the app does, so an agent authoring over the API is told what it got wrong. |
 | tooling.feature-coverage | The coverage table is generated from the `@feature` directives on the tests, and CI fails when a test has none or names a slug the feature list does not. |
 | tooling.e2e-seeding | An e2e test gets a seeded workbook, chart and viewer over REST before the browser opens. |
