@@ -13,7 +13,7 @@ from urllib.parse import quote
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from insights.api.user import accept_invitation
+from insights.api.user import accept_invitation, invite_users
 from insights.utils import get_app_url
 
 
@@ -70,6 +70,26 @@ class TestInvitationKeyIsStoredHashed(IntegrationTestCase):
             pluck="name",
         )
         self.assertEqual(roles, [])
+
+
+class TestStandardUsersAreNotInvited(IntegrationTestCase):
+    """A standard user's account can't take an invitation, and its address is
+    taken, so accepting could neither use nor create an account."""
+
+    def setUp(self):
+        self.admin_email = frappe.db.get_value("User", "Administrator", "email")
+
+    # @feature settings.invite-users
+    def test_an_invitation_to_a_standard_users_email_is_refused(self):
+        with self.assertRaises(frappe.ValidationError):
+            make_invitation(self.admin_email)
+
+    # @feature settings.invite-users
+    def test_a_batch_with_a_standard_users_email_mails_no_one(self):
+        """Each invitation mails its key on insert, so the refusal comes first."""
+        with patch.object(frappe, "sendmail") as sendmail, self.assertRaises(frappe.ValidationError):
+            invite_users(f"batch-invitee@example.com, {self.admin_email}")
+        sendmail.assert_not_called()
 
 
 class TestInvitationDoesNotAuthenticate(IntegrationTestCase):

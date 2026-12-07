@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, get_datetime, now, sha256_hash, validate_email_address
 
@@ -21,6 +22,22 @@ def get_invitation_by_key(key: str) -> str | None:
     if not key:
         return None
     return frappe.db.exists("Insights User Invitation", {"key": hash_key(key)})
+
+
+def refuse_standard_users(emails: list[str]) -> None:
+    """Throw when any of `emails` is a standard user's (Administrator, Guest).
+
+    Their accounts can't take an invitation, and the address is already taken,
+    so accepting could neither use nor create an account.
+    """
+    if not emails:
+        return
+    if taken := frappe.get_all(
+        "User",
+        filters={"email": ("in", emails), "name": ("in", frappe.STANDARD_USERS)},
+        pluck="email",
+    ):
+        frappe.throw(_("Standard users can't be invited: {0}").format(", ".join(taken)))
 
 
 class InsightsUserInvitation(Document):
@@ -48,6 +65,7 @@ class InsightsUserInvitation(Document):
 
     def before_insert(self):
         validate_email_address(self.email, True)
+        refuse_standard_users([self.email])
         # the key travels in the invitation email; only its hash is stored
         self._plain_key = frappe.generate_hash(length=KEY_LENGTH)
         self.key = hash_key(self._plain_key)

@@ -14,6 +14,7 @@ from insights.insights.doctype.insights_team.insights_team import (
 from insights.insights.doctype.insights_team.insights_team import is_admin
 from insights.insights.doctype.insights_user_invitation.insights_user_invitation import (
     get_invitation_by_key,
+    refuse_standard_users,
 )
 from insights.permissions import get_insights_users
 from insights.utils import get_app_url
@@ -295,6 +296,8 @@ def invite_users(emails: str):
     )
 
     new_invites = list(set(email_list) - set(existing_invites))
+    # before the loop: each insert mails its key at once
+    refuse_standard_users(new_invites)
     for email in new_invites:
         invite = frappe.new_doc("Insights User Invitation")
         invite.email = email
