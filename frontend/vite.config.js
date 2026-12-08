@@ -89,11 +89,19 @@ export default defineConfig({
 		// second instance means `registerMap` here and `init` in there disagree
 		// about which maps exist. No-op while frappe-ui comes from the registry.
 		//
-		// frappe-ui is here for a different reason. `@framework/ui` is a link to
-		// the frappe app, which does not depend on frappe-ui, so the bare import
-		// inside it resolves from the frappe app and finds nothing. Deduping
-		// sends it to this app's copy.
-		dedupe: ['frappe-ui', 'echarts', 'zrender', 'vue', '@vueuse/core'],
+		// frappe-ui, vuedraggable and dompurify are here for a different reason.
+		// `@framework/ui` is a link to the frappe app, so a bare import inside it
+		// resolves from the frappe app's node_modules, which may not have the
+		// package (frappe/frappe#49135). Deduping sends it to this app's copy.
+		dedupe: [
+			'frappe-ui',
+			'echarts',
+			'zrender',
+			'vue',
+			'@vueuse/core',
+			'vuedraggable',
+			'dompurify',
+		],
 	},
 	build: {
 		outDir: `../insights/public/frontend`,
