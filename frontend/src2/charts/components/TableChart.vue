@@ -5,10 +5,8 @@ import DataTable from '../../components/DataTable.vue'
 import { findRows } from '../../components/result_pane/find'
 import ResultFooter from '../../components/result_pane/ResultFooter.vue'
 import ResultStatus from '../../components/result_pane/ResultStatus.vue'
-import DeviationLegend from './DeviationLegend.vue'
 import { usePagination } from '../../composables/usePagination'
 import type { QueryResultColumn, QueryResultRow } from '../../types/query.types'
-import { rulesByColumn } from '../../query/components/formatting_utils'
 import { tableFindKey, type TableCellEvent, type TableChartProps } from '../adapter/table'
 
 // The grid a Table Chart renders instead of a plot. It is a filler like any
@@ -47,17 +45,6 @@ watch(
 		if (wasDownloading && !downloading) showExportDialog.value = false
 	},
 )
-
-// The legend keys only the tints a cell can take: none while the chart-wide
-// scale paints every cell, and none for a rule that names no rendered column.
-const legendFormats = computed(() => {
-	if (props.enableColorScale) return undefined
-	const byColumn = rulesByColumn(
-		props.formatGroup?.formats,
-		props.columns.map((column) => column.name),
-	)
-	return { formats: Object.values(byColumn).flat(), columns: [] }
-})
 
 function onDrilldown(column: QueryResultColumn, row: QueryResultRow) {
 	emit('cellClick', { column, row })
@@ -127,7 +114,6 @@ function onDrilldown(column: QueryResultColumn, row: QueryResultRow) {
 								:total-row-count="props.page.totalRowCount"
 								:on-fetch-count="props.page.fetchCount"
 							/>
-							<DeviationLegend class="ml-auto pl-3" :format-group="legendFormats" />
 						</template>
 					</ResultFooter>
 				</template>
