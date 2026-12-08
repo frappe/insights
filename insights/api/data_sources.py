@@ -215,7 +215,7 @@ def get_schema(data_source: str):
     """
     check_data_source_permission(data_source)
 
-    tables = get_data_source_tables(data_source)
+    tables = get_data_source_tables(data_source, limit=0)
     stored = get_stored_columns(data_source)
     schema = {}
 
