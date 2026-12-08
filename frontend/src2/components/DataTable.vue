@@ -525,20 +525,25 @@ function cellTitle(colName: string, val: any): string | undefined {
 }
 
 /**
- * A bar drawn as the cell's background image, inside its padding and as tall as
- * a line of text, so it sits behind the number and over any fill. A semantic
- * surface rather than a chart stop: the cell keeps the theme's ink, and a chart
- * stop is pale in both themes.
+ * A bar in its own track, left of the number. The number is held at the width
+ * of the column's widest one, so every row's track is the same length, a bar
+ * is comparable from row to row, and no bar ever runs under a digit. A semantic
+ * surface rather than a chart stop: the bar sits on the theme's own ground.
  */
-function barPaint(colName: string, val: any): Record<string, string> {
-	if (!ruleOf(colName, 'data_bars')) return {}
-	const width = barWidth(val, columnMaxima.value[colName])
-	if (width === undefined) return {}
+const barLabelWidths = computed(() => {
+	const widths: Record<string, number> = {}
+	for (const name of Object.keys(columnMaxima.value)) {
+		const lengths = valuesOf(name).map((value) => _formatNumber(value, name).length)
+		widths[name] = Math.max(0, ...lengths)
+	}
+	return widths
+})
+
+function cellBar(colName: string, val: any): { width: number; labelWidth: string } | undefined {
+	if (!ruleOf(colName, 'data_bars') || isEmpty(val)) return undefined
 	return {
-		backgroundImage: `linear-gradient(to right, var(--surface-blue-3) ${width}%, transparent ${width}%)`,
-		backgroundRepeat: 'no-repeat',
-		backgroundPosition: '0.75rem center',
-		backgroundSize: 'calc(100% - 1.5rem) 1.25rem',
+		width: barWidth(val, columnMaxima.value[colName]) ?? 0,
+		labelWidth: `${barLabelWidths.value[colName] ?? 0}ch`,
 	}
 }
 
@@ -761,7 +766,6 @@ function toggleNewColumn() {
 								...getStickyColumnStyle(col.name),
 								...getColumnWidthStyle(col.name),
 								...getCellPaint(col.name, row[col.name]),
-								...barPaint(col.name, row[col.name]),
 							}"
 							:title="cellTitle(col.name, row[col.name])"
 							height="30px"
@@ -769,7 +773,29 @@ function toggleNewColumn() {
 								isNumberColumn(col.name) && props.onDrilldown?.(col, row, $event)
 							"
 						>
-							<template v-if="isNumberColumn(col.name)">
+							<div
+								v-if="cellBar(col.name, row[col.name])"
+								class="flex items-center gap-2"
+							>
+								<span class="h-4 min-w-8 flex-1">
+									<span
+										class="block h-full rounded-r-[2px]"
+										:style="{
+											width: `${cellBar(col.name, row[col.name])!.width}%`,
+											backgroundColor: 'var(--surface-blue-3)',
+										}"
+									></span>
+								</span>
+								<span
+									class="shrink-0"
+									:style="{
+										minWidth: cellBar(col.name, row[col.name])!.labelWidth,
+									}"
+								>
+									{{ _formatNumber(row[col.name], col.name, row) }}
+								</span>
+							</div>
+							<template v-else-if="isNumberColumn(col.name)">
 								{{ _formatNumber(row[col.name], col.name, row) }}
 							</template>
 							<!-- the whole value is the control, so a link needs no column

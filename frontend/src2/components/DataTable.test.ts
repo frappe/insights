@@ -164,12 +164,20 @@ describe('a column compared with its normal', () => {
 	})
 
 	// @feature charts.table-data-bars
-	it("draws a bar behind each number, as long as its share of the column's largest", async () => {
+	it("draws a bar beside each number, as long as its share of the column's largest", async () => {
 		const html = await grid({ columns: pivot, rows: weeks, formatGroup: { formats } })
+		const cellOf = (value: string) =>
+			html.match(
+				new RegExp(`<td(?:(?!</td>).)*?>\\s*${value}\\s*</span></div></td>`, 's'),
+			)![0]
 
-		expect(cellsOf(html, '3,000')[0]).toContain('var(--surface-blue-3) 100%')
-		expect(cellsOf(html, '1,500')[0]).toContain('var(--surface-blue-3) 50%')
-		expect(cellsOf(html, '0')[0]).not.toContain('linear-gradient')
+		// The bar has a track of its own, and the number sits right of it in a box
+		// as wide as the column's widest number, so the two never overlap and every
+		// row's track is the same length.
+		const largest = cellOf('3,000')
+		expect(largest).toMatch(/width:100%;[^"]*"><\/span><\/span><span[^>]*min-width:5ch/)
+		expect(cellOf('1,500')).toContain('width:50%')
+		expect(cellOf('0')).toContain('width:0%')
 	})
 })
 
