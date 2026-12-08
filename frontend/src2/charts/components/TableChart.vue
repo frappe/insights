@@ -5,6 +5,7 @@ import DataTable from '../../components/DataTable.vue'
 import { findRows } from '../../components/result_pane/find'
 import ResultFooter from '../../components/result_pane/ResultFooter.vue'
 import ResultStatus from '../../components/result_pane/ResultStatus.vue'
+import DeviationLegend from '../../query/components/DeviationLegend.vue'
 import { usePagination } from '../../composables/usePagination'
 import type { QueryResultColumn, QueryResultRow } from '../../types/query.types'
 import { tableFindKey, type TableCellEvent, type TableChartProps } from '../adapter/table'
@@ -98,7 +99,7 @@ function onDrilldown(column: QueryResultColumn, row: QueryResultRow) {
 				:number-format="props.numberFormat"
 				:number-formats="props.numberFormats"
 				:cell-link="props.cellLink"
-				:replace-nulls-with-zeros="true"
+				:replace-nulls-with-zeros="!props.blankEmptyCells"
 				:current-page="props.page?.current"
 				:page-size="props.page?.size"
 			>
@@ -113,6 +114,10 @@ function onDrilldown(column: QueryResultColumn, row: QueryResultRow) {
 								:loaded-count="props.rows.length"
 								:total-row-count="props.page.totalRowCount"
 								:on-fetch-count="props.page.fetchCount"
+							/>
+							<DeviationLegend
+								class="ml-auto pl-3"
+								:format-group="props.formatGroup"
 							/>
 						</template>
 					</ResultFooter>

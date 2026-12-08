@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	applyDateRule,
 	applyRankRule,
+	barWidth,
+	columnBaseline,
+	columnMax,
+	deviationOf,
 	rulesByColumn,
 	type date_rules,
 	type FormattingMode,
@@ -126,5 +130,94 @@ describe('highlighting by rank', () => {
 	it('highlights the lowest values for a bottom rule', () => {
 		expect(highlighted(rankRule('bottom_n', 2))).toEqual([10, 20])
 		expect(highlighted(rankRule('bottom_percent', 40))).toEqual([10, 20])
+	})
+})
+
+describe("comparing a cell with its column's normal", () => {
+	// A week of rates with one outlier, as a signup table has: 16.3 is the week
+	// a campaign brought in sites that never came back.
+	const RATES = [24.2, 23.2, 25.7, 26.2, 24.4, 25.7, 24.7, 22.5, 16.3, 24.6, 24.9]
+	const defaults = {}
+
+	// @feature charts.table-deviation-formatting
+	it('takes the median, which one outlier does not move', () => {
+		expect(columnBaseline(RATES)).toBe(24.6)
+		expect(columnBaseline(RATES, 'average')).toBeCloseTo(23.85, 2)
+		expect(columnBaseline([1, 2, 3, 100])).toBe(2.5)
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('tints only what is clearly away, light from 10% and deep from 25%', () => {
+		const median = columnBaseline(RATES)
+		const strengths = RATES.map((value) => deviationOf(value, median, defaults)!.strength)
+		expect(strengths).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0])
+		expect(deviationOf(16.3, median, defaults)).toEqual({
+			direction: 'below',
+			strength: 2,
+			percent: 33.7398,
+		})
+		expect(deviationOf(27.5, 25, defaults)).toMatchObject({ direction: 'above', strength: 1 })
+		expect(deviationOf(22.5, 25, defaults)).toMatchObject({ direction: 'below', strength: 1 })
+		expect(deviationOf(31.25, 25, defaults)).toMatchObject({ direction: 'above', strength: 2 })
+		expect(deviationOf(27.4, 25, defaults)!.strength).toBe(0)
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('reads the thresholds the author set, in either order', () => {
+		const wide = { threshold: 25, strongThreshold: 50 }
+		expect(deviationOf(30, 25, wide)!.strength).toBe(0)
+		expect(deviationOf(32, 25, wide)!.strength).toBe(1)
+		expect(deviationOf(38, 25, wide)!.strength).toBe(2)
+		expect(deviationOf(38, 25, { threshold: 50, strongThreshold: 25 })!.strength).toBe(2)
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('leaves an empty cell out of the baseline and gives it no tint', () => {
+		expect(columnBaseline([10, null, undefined, '', 20, 30])).toBe(20)
+		expect(columnBaseline([null, undefined])).toBeUndefined()
+		expect(deviationOf(null, 20, defaults)).toBeUndefined()
+		expect(deviationOf(undefined, 20, defaults)).toBeUndefined()
+		expect(deviationOf(0, 20, defaults)).toMatchObject({ direction: 'below', strength: 2 })
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('tints nothing in a column of one value or one row', () => {
+		const same = [5, 5, 5]
+		expect(same.map((v) => deviationOf(v, columnBaseline(same), defaults)!.strength)).toEqual([
+			0, 0, 0,
+		])
+		expect(deviationOf(7, columnBaseline([7]), defaults)!.strength).toBe(0)
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('measures nothing against a baseline of 0', () => {
+		expect(deviationOf(3, 0, defaults)).toBeUndefined()
+		expect(deviationOf(0, columnBaseline([0, 0, 0]), defaults)).toBeUndefined()
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('reads a loss below a negative baseline as below it', () => {
+		expect(deviationOf(-150, -100, defaults)).toMatchObject({ direction: 'below', strength: 2 })
+		expect(deviationOf(-80, -100, defaults)).toMatchObject({ direction: 'above', strength: 1 })
+	})
+})
+
+describe('a bar in each cell', () => {
+	// @feature charts.table-data-bars
+	it("scales each bar to the column's largest value", () => {
+		const signups = [2890, 4752, 3147, null]
+		const max = columnMax(signups)
+		expect(max).toBe(4752)
+		expect(barWidth(4752, max)).toBe(100)
+		expect(barWidth(2376, max)).toBe(50)
+	})
+
+	// @feature charts.table-data-bars
+	it('draws no bar for an empty cell, a value of 0 or less, or a column with nothing above 0', () => {
+		expect(barWidth(null, 10)).toBeUndefined()
+		expect(barWidth(0, 10)).toBeUndefined()
+		expect(barWidth(-4, 10)).toBeUndefined()
+		expect(barWidth(5, columnMax([0, -2, null]))).toBeUndefined()
+		expect(columnMax([null, undefined])).toBeUndefined()
 	})
 })

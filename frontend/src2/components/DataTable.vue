@@ -11,8 +11,12 @@ import {
 	applyRankRule,
 	applyRule,
 	applyTextRule,
+	barWidth,
 	cell_rules,
+	columnBaseline,
+	columnMax,
 	date_rules,
+	deviationOf,
 	FormatGroupArgs,
 	FormattingMode,
 	rank_rules,
@@ -22,6 +26,7 @@ import {
 import {
 	colorScaleDirection,
 	deepEnd,
+	deviationFill,
 	type ColorScaleDirection,
 	fillAt,
 	magnitudeScale,
@@ -258,8 +263,17 @@ function valuesOf(columnName: string): any[] {
 	return columnValues.value[columnName] ?? (props.rows || []).map((row) => row[columnName])
 }
 
+const isEmpty = (value: any) => value === null || value === undefined
+
+/**
+ * A missing number is a 0 only where the table prints it as one. Where it is
+ * left blank it is no value at all: no rule matches it and no range counts it.
+ */
+const emptyIsZero = computed(() => Boolean(props.replaceNullsWithZeros))
+
 function numbersOf(columnName: string): number[] {
 	return valuesOf(columnName)
+		.filter((value) => emptyIsZero.value || !isEmpty(value))
 		.map((value) => Number(value))
 		.filter((value) => !isNaN(value))
 }
@@ -349,6 +363,7 @@ function columnScaleFill(
 	val: any,
 	direction: ColorScaleDirection,
 ): CellFill | undefined {
+	if (isEmpty(val) && !emptyIsZero.value) return undefined
 	const numVal = Number(val)
 	if (isNaN(numVal)) return undefined
 
@@ -365,7 +380,7 @@ function columnScaleFill(
 }
 
 function normalizeCellValue(colName: string, val: any) {
-	if (isNumberColumn(colName) && (val === null || val === undefined)) {
+	if (isNumberColumn(colName) && isEmpty(val) && emptyIsZero.value) {
 		return 0
 	}
 	return val
@@ -384,9 +399,9 @@ function matchedRuleColor(colName: string, val: any, rules: FormattingMode[]): s
 		} else if (format.mode === 'date_rules') {
 			if (applyDateRule(value, format as date_rules)) return format.color
 		} else if (format.mode === 'rank_rules') {
-			const allColumnValues = valuesOf(colName).map((value) =>
-				normalizeCellValue(colName, value),
-			)
+			const allColumnValues = valuesOf(colName)
+				.map((value) => normalizeCellValue(colName, value))
+				.filter((value) => emptyIsZero.value || !isEmpty(value))
 			if (applyRankRule(value, format as rank_rules, allColumnValues)) return format.color
 		}
 	}
@@ -416,6 +431,91 @@ function getColorScaleFillFromRules(
 	return undefined
 }
 
+/** The first rule of a mode that names a column. A column reads one of each. */
+function ruleOf<M extends FormattingMode['mode']>(
+	colName: string,
+	mode: M,
+): Extract<FormattingMode, { mode: M }> | undefined {
+	return formattingRulesByColumn.value[colName]?.find((rule) => rule.mode === mode) as
+		| Extract<FormattingMode, { mode: M }>
+		| undefined
+}
+
+// Each column's normal and its largest value, read once per grid for the same
+// reason the ranges are. Every rendered column has its own, so each column of a
+// pivot is compared with itself and not with its neighbours.
+const columnNormals = computed(() => {
+	const normals: Record<string, number | undefined> = {}
+	for (const column of props.columns || []) {
+		const rule = ruleOf(column.name, 'deviation_rules')
+		if (rule) normals[column.name] = columnBaseline(valuesOf(column.name), rule.baseline)
+	}
+	return normals
+})
+
+const columnMaxima = computed(() => {
+	const maxima: Record<string, number | undefined> = {}
+	for (const column of props.columns || []) {
+		if (ruleOf(column.name, 'data_bars')) maxima[column.name] = columnMax(valuesOf(column.name))
+	}
+	return maxima
+})
+
+function cellDeviation(colName: string, val: any) {
+	const rule = ruleOf(colName, 'deviation_rules')
+	if (!rule) return undefined
+	const deviation = deviationOf(val, columnNormals.value[colName], rule)
+	return deviation ? { rule, deviation } : undefined
+}
+
+function deviationPaint(colName: string, val: any): CellFill | undefined {
+	const deviation = cellDeviation(colName, val)?.deviation
+	if (!deviation?.strength) return undefined
+	return deviationFill(deviation.direction, deviation.strength, tokens.value)
+}
+
+/** Why a cell is tinted, or why it is not, for a column compared with its normal. */
+function cellTitle(colName: string, val: any): string | undefined {
+	const found = cellDeviation(colName, val)
+	if (!found) return undefined
+	const { rule, deviation } = found
+	const normal = _formatNumber(columnNormals.value[colName], colName)
+	const percent = `${Math.round(deviation.percent)}%`
+	const average = rule.baseline === 'average'
+
+	if (!deviation.strength) {
+		return average
+			? __("Close to this column's average ({0})", normal)
+			: __("Close to this column's median ({0})", normal)
+	}
+	if (deviation.direction === 'above') {
+		return average
+			? __("{0} above this column's average ({1})", percent, normal)
+			: __("{0} above this column's median ({1})", percent, normal)
+	}
+	return average
+		? __("{0} below this column's average ({1})", percent, normal)
+		: __("{0} below this column's median ({1})", percent, normal)
+}
+
+/**
+ * A bar drawn as the cell's background image, inside its padding and as tall as
+ * a line of text, so it sits behind the number and over any fill. A semantic
+ * surface rather than a chart stop: the cell keeps the theme's ink, and a chart
+ * stop is pale in both themes.
+ */
+function barPaint(colName: string, val: any): Record<string, string> {
+	if (!ruleOf(colName, 'data_bars')) return {}
+	const width = barWidth(val, columnMaxima.value[colName])
+	if (width === undefined) return {}
+	return {
+		backgroundImage: `linear-gradient(to right, var(--surface-blue-3) ${width}%, transparent ${width}%)`,
+		backgroundRepeat: 'no-repeat',
+		backgroundPosition: '0.75rem center',
+		backgroundSize: 'calc(100% - 1.5rem) 1.25rem',
+	}
+}
+
 type CellPaint = Partial<CellFill> & { borderColor?: string }
 
 /**
@@ -442,6 +542,9 @@ function getCellPaint(colName: string, val: any): CellPaint {
 
 	const ruleColor = matchedRuleColor(colName, val, rules)
 	if (ruleColor) return paint(statusFill(ruleColor, tokens.value))
+
+	const deviation = deviationPaint(colName, val)
+	if (deviation) return paint(deviation)
 
 	const scale = getColorScaleFillFromRules(colName, val, rules)
 	if (scale) return paint(scale)
@@ -632,7 +735,9 @@ function toggleNewColumn() {
 								...getStickyColumnStyle(col.name),
 								...getColumnWidthStyle(col.name),
 								...getCellPaint(col.name, row[col.name]),
+								...barPaint(col.name, row[col.name]),
 							}"
+							:title="cellTitle(col.name, row[col.name])"
 							height="30px"
 							@click="
 								isNumberColumn(col.name) && props.onDrilldown?.(col, row, $event)

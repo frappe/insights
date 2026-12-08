@@ -83,3 +83,109 @@ describe('the row totals column', () => {
 		expect(total).toContain('whitespace-nowrap')
 	})
 })
+
+describe('a column compared with its normal', () => {
+	const pivot = [
+		{ name: 'week', type: 'String' },
+		{ name: 'rate___India', type: 'Decimal' },
+		{ name: 'rate___Egypt', type: 'Decimal' },
+		{ name: 'signups', type: 'Integer' },
+	]
+	const weeks = [
+		{ week: 'W1', rate___India: 25, rate___Egypt: 10, signups: 3000 },
+		{ week: 'W2', rate___India: 25, rate___Egypt: 10, signups: 1500 },
+		{ week: 'W3', rate___India: 15, rate___Egypt: 13, signups: null },
+		{ week: 'W4', rate___India: null, rate___Egypt: 10, signups: 0 },
+	]
+	const formats = [
+		{ mode: 'deviation_rules', column: { column_name: 'rate' } },
+		{ mode: 'data_bars', column: { column_name: 'signups' } },
+	]
+	const cellsOf = (html: string, value: string) =>
+		[...html.matchAll(/<td[^>]*>\s*([^<]*?)\s*<\/td>/g)]
+			.filter((match) => match[1] === value)
+			.map((match) => match[0])
+
+	// @feature charts.table-deviation-formatting
+	it('compares each column of a pivot with itself, and says why on hover', async () => {
+		const html = await grid({ columns: pivot, rows: weeks, formatGroup: { formats } })
+
+		// India's normal is 25, so its 15 is 40% under it. Egypt's is 10, so its
+		// 13 is 30% over, while the same 10 sits at Egypt's normal, untinted.
+		const [low] = cellsOf(html, '15')
+		expect(low).toContain('40% below this column&#39;s median (25)')
+		expect(low).toContain('background-color')
+		const [high] = cellsOf(html, '13')
+		expect(high).toContain('30% above this column&#39;s median (10)')
+		for (const plain of cellsOf(html, '10')) {
+			expect(plain).toContain('Close to this column&#39;s median (10)')
+			expect(plain).not.toContain('background-color')
+		}
+	})
+
+	// @feature charts.table-deviation-formatting charts.table-data-bars
+	it('gives an empty cell no tint, no bar and no reason', async () => {
+		const html = await grid({ columns: pivot, rows: weeks, formatGroup: { formats } })
+		const empty = [...html.matchAll(/<td[^>]*>\s*<\/td>/g)]
+			.map((match) => match[0])
+			.filter((cell) => cell.includes('group/cell'))
+
+		expect(empty).toHaveLength(2)
+		for (const cell of empty) {
+			expect(cell).not.toContain('title=')
+			expect(cell).not.toContain('background')
+		}
+	})
+
+	// @feature charts.table-data-bars
+	it("draws a bar behind each number, as long as its share of the column's largest", async () => {
+		const html = await grid({ columns: pivot, rows: weeks, formatGroup: { formats } })
+
+		expect(cellsOf(html, '3,000')[0]).toContain('var(--surface-blue-3) 100%')
+		expect(cellsOf(html, '1,500')[0]).toContain('var(--surface-blue-3) 50%')
+		expect(cellsOf(html, '0')[0]).not.toContain('linear-gradient')
+	})
+})
+
+describe('a table that prints a missing number as 0', () => {
+	const amounts = [{ name: 'Overdue', type: 'Decimal' }]
+	const rows = [{ Overdue: 5 }, { Overdue: null }]
+	const zeroIsRed = {
+		formats: [
+			{
+				mode: 'cell_rules',
+				column: { column_name: 'Overdue' },
+				operator: '=',
+				value: 0,
+				color: 'red',
+			},
+		],
+	}
+
+	// @feature charts.table-blank-empty-cells
+	it('prints and matches the 0 it stands for, as every table did before', async () => {
+		const html = await grid({
+			columns: amounts,
+			rows,
+			formatGroup: zeroIsRed,
+			replaceNullsWithZeros: true,
+		})
+		const [zero] = [...html.matchAll(/<td[^>]*>\s*0\s*<\/td>/g)].map((match) => match[0])
+		expect(zero).toContain('background-color')
+	})
+
+	// @feature charts.table-blank-empty-cells
+	it('leaves the cell blank and unmatched once the chart asks for that', async () => {
+		const html = await grid({
+			columns: amounts,
+			rows,
+			formatGroup: zeroIsRed,
+			replaceNullsWithZeros: false,
+		})
+		expect(html).not.toMatch(/>\s*0\s*</)
+		const [empty] = [...html.matchAll(/<td[^>]*>\s*<\/td>/g)]
+			.map((match) => match[0])
+			.filter((cell) => cell.includes('group/cell'))
+		expect(empty).not.toContain('background-color')
+	})
+})

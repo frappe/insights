@@ -4,7 +4,7 @@ import { __ } from '../../translation'
 import { ColumnOption, GroupedColumnOption } from '../../types/query.types'
 import { column } from '../helpers'
 import FormatRule from './FormatRule.vue'
-import { FormatGroupArgs, FormattingMode } from './formatting_utils'
+import { FormatGroupArgs, FormattingMode, FormatType } from './formatting_utils'
 
 const props = defineProps<{
 	initialRule?: FormattingMode | null
@@ -28,8 +28,11 @@ const current = reactive<FormattingMode>(
 		  } as any),
 )
 
-const selectedFormatMode = ref<'cell_rules' | 'color_scale'>(
-	current.mode === 'color_scale' ? 'color_scale' : 'cell_rules',
+const SCALE_MODES = ['color_scale', 'deviation_rules', 'data_bars'] as const
+const selectedFormatMode = ref<FormatType>(
+	(SCALE_MODES as readonly string[]).includes(current.mode)
+		? (current.mode as FormatType)
+		: 'cell_rules',
 )
 
 function applyFormatting() {
@@ -59,6 +62,8 @@ const hasChanged = computed(() => {
 				:options="[
 					{ label: __('Highlight cells'), value: 'cell_rules' },
 					{ label: __('Color scale'), value: 'color_scale' },
+					{ label: __('Above or below normal'), value: 'deviation_rules' },
+					{ label: __('Data bars'), value: 'data_bars' },
 				]"
 			>
 			</FormControl>
