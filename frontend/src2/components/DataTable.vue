@@ -479,9 +479,24 @@ function cellDeviation(colName: string, val: any) {
 }
 
 function deviationPaint(colName: string, val: any): CellFill | undefined {
+	// the chart-wide scale owns every number column, its blank bottom stop too
+	if (props.enableColorScale) return undefined
 	const deviation = cellDeviation(colName, val)?.deviation
 	if (!deviation?.strength) return undefined
 	return deviationFill(deviation.direction, deviation.strength, tokens.value)
+}
+
+/**
+ * Whether a cell's color is the deviation's to explain: a chart-wide scale, a
+ * matched highlight and, on a cell near normal, a column's color scale all
+ * paint before it or instead of it, and a hover about the median would then
+ * explain a color it did not choose.
+ */
+function deviationExplains(colName: string, val: any, strength: number): boolean {
+	if (props.enableColorScale) return false
+	const rules = formattingRulesByColumn.value[colName] || []
+	if (matchedRuleColor(colName, val, rules)) return false
+	return Boolean(strength) || !getColorScaleFillFromRules(colName, val, rules)
 }
 
 /** Why a cell is tinted, or why it is not, for a column compared with its normal. */
@@ -489,6 +504,7 @@ function cellTitle(colName: string, val: any): string | undefined {
 	const found = cellDeviation(colName, val)
 	if (!found) return undefined
 	const { rule, deviation } = found
+	if (!deviationExplains(colName, val, deviation.strength)) return undefined
 	const normal = formattedNormals.value[colName]
 	const percent = `${Math.round(deviation.percent)}%`
 	const average = rule.baseline === 'average'

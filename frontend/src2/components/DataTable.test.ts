@@ -137,6 +137,32 @@ describe('a column compared with its normal', () => {
 		}
 	})
 
+	// @feature charts.table-deviation-formatting
+	it('says nothing about the median on a cell another rule or the chart-wide scale paints', async () => {
+		const redUnder20 = {
+			mode: 'cell_rules',
+			column: { column_name: 'rate___India' },
+			operator: '<',
+			value: 20,
+			color: 'red',
+		}
+		const ruled = await grid({
+			columns: pivot,
+			rows: weeks,
+			formatGroup: { formats: [redUnder20, ...formats] },
+		})
+		expect(cellsOf(ruled, '15')[0]).not.toContain('title=')
+		expect(cellsOf(ruled, '25')[0]).toContain('title=')
+
+		const scaled = await grid({
+			columns: pivot,
+			rows: weeks,
+			formatGroup: { formats },
+			enableColorScale: true,
+		})
+		expect(scaled).not.toContain('median')
+	})
+
 	// @feature charts.table-data-bars
 	it("draws a bar behind each number, as long as its share of the column's largest", async () => {
 		const html = await grid({ columns: pivot, rows: weeks, formatGroup: { formats } })

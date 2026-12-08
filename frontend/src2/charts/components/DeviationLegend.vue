@@ -2,8 +2,8 @@
 import { useChartTokens } from 'frappe-ui/charts'
 import { computed, ref } from 'vue'
 import { __ } from '../../translation'
-import { deviationFill } from './formatting_colors'
-import type { FormatGroupArgs } from './formatting_utils'
+import { deviationFill } from '../../query/components/formatting_colors'
+import type { FormatGroupArgs } from '../../query/components/formatting_utils'
 
 // The key to the two tints a column compared with its normal can take. It sits
 // in space a footer already has, so it renders nothing of its own around it, and

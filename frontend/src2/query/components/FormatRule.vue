@@ -456,21 +456,11 @@ const isInvalidColumn = computed(() => {
 					:modelValue="(format as deviation_rules).baseline || 'median'"
 					@update:modelValue="onBaselineChange($event)"
 				>
-					<RadioGroupItem value="median" class="[&_label]:w-full">
-						<div class="flex flex-col gap-0.5">
-							<span class="text-sm-medium">{{ __("The column's median") }}</span>
-							<span class="text-xs text-ink-gray-4">
-								{{ __('The middle value, which one outlier does not move') }}
-							</span>
-						</div>
+					<RadioGroupItem value="median">
+						<span class="text-sm-medium">{{ __("The column's median") }}</span>
 					</RadioGroupItem>
-					<RadioGroupItem value="average" class="[&_label]:w-full">
-						<div class="flex flex-col gap-0.5">
-							<span class="text-sm-medium">{{ __("The column's average") }}</span>
-							<span class="text-xs text-ink-gray-4">
-								{{ __('Every value pulls on it, an outlier too') }}
-							</span>
-						</div>
+					<RadioGroupItem value="average">
+						<span class="text-sm-medium">{{ __("The column's average") }}</span>
 					</RadioGroupItem>
 				</RadioGroup>
 			</div>
@@ -500,15 +490,11 @@ const isInvalidColumn = computed(() => {
 					</div>
 					<span class="text-sm text-ink-gray-6">{{ row.label }}</span>
 				</div>
-				<p class="text-xs text-ink-gray-4">
-					{{ __('Cells nearer than the light shade stay plain, and so do empty ones.') }}
-				</p>
 			</div>
 		</div>
 
-		<p v-else-if="props.formatMode === 'data_bars'" class="text-sm text-ink-gray-5">
-			{{ __("Each number gets a bar, as long as its share of the column's largest value.") }}
-		</p>
+		<!-- a bar needs nothing but its column -->
+		<template v-else-if="props.formatMode === 'data_bars'" />
 
 		<div v-else class="flex flex-col gap-3">
 			<template v-if="ruleTypeOptions.length > 1">
