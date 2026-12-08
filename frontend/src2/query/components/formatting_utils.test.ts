@@ -169,6 +169,8 @@ describe("comparing a cell with its column's normal", () => {
 		expect(deviationOf(32, 25, wide)!.strength).toBe(1)
 		expect(deviationOf(38, 25, wide)!.strength).toBe(2)
 		expect(deviationOf(38, 25, { threshold: 50, strongThreshold: 25 })!.strength).toBe(2)
+		expect(deviationOf(25, 25, { threshold: -5 })!.strength).toBe(0)
+		expect(deviationOf(25.5, 25, { threshold: -5 })!.strength).toBe(1)
 	})
 
 	// @feature charts.table-deviation-formatting

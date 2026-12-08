@@ -251,13 +251,14 @@ export function deviationOf(
 
 	const [defaultLight, defaultStrong] = DEFAULT_DEVIATION_THRESHOLDS
 	const thresholds = [rule.threshold ?? defaultLight, rule.strongThreshold ?? defaultStrong]
-	const [light, strong] = thresholds.sort((a, b) => a - b)
+	const [light, strong] = thresholds.map((t) => Math.max(0, t)).sort((a, b) => a - b)
 
 	// Rounded so a value exactly on a threshold lands on it, not a float's width short.
 	const percent = Math.round((Math.abs(number - baseline) / Math.abs(baseline)) * 1e6) / 1e4
 	return {
 		direction: number >= baseline ? 'above' : 'below',
-		strength: percent >= strong ? 2 : percent >= light ? 1 : 0,
+		// a value on the baseline is normal, whatever the thresholds say
+		strength: percent === 0 ? 0 : percent >= strong ? 2 : percent >= light ? 1 : 0,
 		percent,
 	}
 }

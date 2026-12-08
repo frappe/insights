@@ -35,6 +35,13 @@ const selectedFormatMode = ref<FormatType>(
 		: 'cell_rules',
 )
 
+// A rule of another mode is a new object, so the old mode's keys must not
+// stay behind on the one that is saved.
+function replaceCurrent(next: FormattingMode) {
+	for (const key of Object.keys(current)) delete (current as any)[key]
+	Object.assign(current, next)
+}
+
 function applyFormatting() {
 	const group: FormatGroupArgs = { formats: [current], columns: [current.column] }
 	emit('select', group)
@@ -71,7 +78,7 @@ const hasChanged = computed(() => {
 				:modelValue="current"
 				:columnOptions="props.columnOptions"
 				:formatMode="selectedFormatMode"
-				@update:modelValue="(val: any) => Object.assign(current, val)"
+				@update:modelValue="replaceCurrent"
 			/>
 		</div>
 		<div class="mt-6 flex items-center justify-end gap-2">

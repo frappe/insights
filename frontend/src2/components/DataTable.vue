@@ -461,6 +461,16 @@ const columnMaxima = computed(() => {
 	return maxima
 })
 
+// The normal as the column prints it, once per column: a cell's hover reads it,
+// and formatting it walks the rows for a currency.
+const formattedNormals = computed(() => {
+	const formatted: Record<string, string> = {}
+	for (const [name, normal] of Object.entries(columnNormals.value)) {
+		formatted[name] = _formatNumber(normal, name)
+	}
+	return formatted
+})
+
 function cellDeviation(colName: string, val: any) {
 	const rule = ruleOf(colName, 'deviation_rules')
 	if (!rule) return undefined
@@ -479,7 +489,7 @@ function cellTitle(colName: string, val: any): string | undefined {
 	const found = cellDeviation(colName, val)
 	if (!found) return undefined
 	const { rule, deviation } = found
-	const normal = _formatNumber(columnNormals.value[colName], colName)
+	const normal = formattedNormals.value[colName]
 	const percent = `${Math.round(deviation.percent)}%`
 	const average = rule.baseline === 'average'
 
