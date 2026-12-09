@@ -9,11 +9,7 @@ from insights.api.list_filters import (
     match_records,
 )
 from insights.decorators import insights_whitelist
-from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import (
-    current_previews,
-    preview_refusal,
-    preview_url,
-)
+from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import preview_refusal, preview_url
 from insights.insights.query_utils import source_tables
 from insights.permissions import can_write, dashboard_readers, same_rows_for_every_reader
 from insights.utils import full_names
@@ -171,7 +167,6 @@ def _enrich_dashboards(dashboards):
     user = frappe.session.user
     readers = dashboard_readers(names)
     same_rows = same_rows_for_every_reader(names, readers)
-    current = current_previews(list(same_rows))
     owner_names = full_names({dashboard.owner for dashboard in dashboards})
     for dashboard in dashboards:
         dashboard["owner_name"] = owner_names.get(dashboard.owner) or dashboard.owner
@@ -188,7 +183,9 @@ def _enrich_dashboards(dashboards):
         # a preview shows the rows of whoever it was rendered for
         dashboard["same_rows_for_every_reader"] = dashboard.name in same_rows
         dashboard["preview_image"] = (
-            preview_url(dashboard.name, dashboard.preview_image) if dashboard.name in current else None
+            preview_url(dashboard.name, dashboard.preview_image)
+            if dashboard["same_rows_for_every_reader"]
+            else None
         )
         dashboard["views"] = view_counts.get(str(dashboard.name), 0)
         dashboard["is_favourite"] = bool(dashboard._liked_by) and user in frappe.as_json(dashboard._liked_by)
