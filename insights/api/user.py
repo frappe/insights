@@ -304,7 +304,14 @@ def invite_users(emails: str):
 
 @insights_whitelist()
 def update_user(email: str, fields: dict):
-    user_id = frappe.db.get_value("User", {"email": email}) or email
+    if email == frappe.db.get_value("User", frappe.session.user, "email"):
+        user_id = frappe.session.user
+    else:
+        user_id = (
+            frappe.db.get_value("User", {"email": email, "name": ("not in", frappe.STANDARD_USERS)})
+            or frappe.db.get_value("User", {"email": email})
+            or email
+        )
     if frappe.session.user != user_id and not is_admin(frappe.session.user):
         frappe.throw("Not permitted to update another user's profile", frappe.PermissionError)
 

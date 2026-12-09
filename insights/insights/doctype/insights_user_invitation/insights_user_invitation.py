@@ -32,11 +32,14 @@ def refuse_standard_users(emails: list[str]) -> None:
     """
     if not emails:
         return
-    if taken := frappe.get_all(
-        "User",
-        filters={"email": ("in", emails), "name": ("in", frappe.STANDARD_USERS)},
-        pluck="email",
-    ):
+    standard = frappe.get_all(
+        "User", filters={"email": ("in", emails), "name": ("in", frappe.STANDARD_USERS)}, pluck="email"
+    )
+    # before frappe#47933 emails are not unique: a real user can hold Administrator's address
+    held = standard and frappe.get_all(
+        "User", filters={"email": ("in", standard), "name": ("not in", frappe.STANDARD_USERS)}, pluck="email"
+    )
+    if taken := [email for email in standard if email not in held]:
         frappe.throw(_("Standard users can't be invited: {0}").format(", ".join(taken)))
 
 

@@ -665,8 +665,6 @@ class InsightsDashboardv3(Document):
             frappe.throw("You do not have permission to share this dashboard")
 
         data = frappe.parse_json(data)
-        user_ids = user_ids_of(data.get("people_with_access") or [])
-
         existing_shares = frappe.get_all(
             "DocShare",
             filters={
@@ -676,6 +674,10 @@ class InsightsDashboardv3(Document):
             },
             fields=["name", "user"],
         )
+        user_ids = user_ids_of(
+            data.get("people_with_access") or [], holders={share.user for share in existing_shares}
+        )
+
         # the dialog sends back every existing share, so check only new users.
         # Otherwise an old share, made before this check or to a user who has
         # since left Insights, would block every later save

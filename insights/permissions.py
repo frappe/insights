@@ -255,23 +255,29 @@ def refuse_member_row_alone(row, method=None):
     )
 
 
-def user_ids_of(emails: list) -> dict:
+def user_ids_of(emails: list, holders=()) -> dict:
     """The ID of the user with each email, as the share pickers send them, in one query.
 
     An unknown email, and Guest's, map to None. Only strings are looked up:
     anything else would end up in the query as a filter value.
+
+    Before frappe#47933 two users can hold one email, Administrator among them.
+    Then one of `holders`, the users the document already names, wins, so a share
+    list sent back stays with its people. Else a real user wins over Administrator.
     """
-    found = dict(
-        frappe.get_all(
-            "User",
-            filters={
-                "email": ("in", [email for email in emails if isinstance(email, str)]),
-                "name": ("!=", "Guest"),
-            },
-            fields=["email", "name"],
-            as_list=True,
-        )
-    )
+    found = {}
+    for email, user in frappe.get_all(
+        "User",
+        filters={
+            "email": ("in", [email for email in emails if isinstance(email, str)]),
+            "name": ("!=", "Guest"),
+        },
+        fields=["email", "name"],
+        as_list=True,
+    ):
+        held = found.get(email)
+        if held is None or (held not in holders and (user in holders or held == "Administrator")):
+            found[email] = user
     return {email: found.get(email) for email in emails}
 
 

@@ -224,7 +224,11 @@ def update_share_permissions(
         fields=["name", "user", "everyone", "read", "write"],
     )
 
-    user_ids = user_ids_of([permission["user"] for permission in user_permissions])
+    user_ids = user_ids_of(
+        [permission["user"] for permission in user_permissions],
+        holders={share.user for share in existing_shares}
+        | {frappe.db.get_value("Insights Workbook", workbook_name, "owner")},
+    )
     # The dialog posts back every share it showed, so validate only a new
     # person or a raised access level. Otherwise a kept share with someone who
     # has left Insights would block every later save. A removed person keeps a
