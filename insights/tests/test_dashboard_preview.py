@@ -572,7 +572,7 @@ class TestSameRowsForEveryReader(InsightsIntegrationTestCase):
         with as_user(user):
             return next(row for row in get_dashboards(limit=0) if row.name == dashboard.name)
 
-    # @feature dashboard.preview-same-rows
+    # @feature dashboard.preview-image
     def test_a_preview_drawn_before_its_chart_moved_to_another_owner_still_shows(self):
         shared = self.board(run_as_owner=(True,))
         self.share_with_role(shared)
@@ -584,7 +584,7 @@ class TestSameRowsForEveryReader(InsightsIntegrationTestCase):
         )
         self.assertTrue(self.listed(shared).preview_image)
 
-    # @feature dashboard.preview-same-rows
+    # @feature dashboard.preview-image
     def test_a_preview_drawn_before_its_query_changed_still_shows(self):
         shared = self.board(run_as_owner=(True,))
         self.share_with_role(shared)
