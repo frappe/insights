@@ -29,7 +29,8 @@ permissions:
 jobs:
   changed:
     # A scheduled run on a develop that has not moved since the last green one
-    # would repeat that run. One API call here is cheaper than the bench.
+    # would repeat the version-16 leg. One API call here is cheaper than the bench.
+    # While the develop leg is red no run is green, so version-16 repeats then.
     name: New commits
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
@@ -51,22 +52,33 @@ jobs:
     needs: changed
     # `!cancelled()` so the tests run when `changed` is skipped, as it is off schedule.
     if: >-
-      !cancelled() && needs.changed.outputs.run != 'false' &&
+      !cancelled() &&
       !(github.event_name == 'pull_request' && github.event.pull_request.draft)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-    name: Server
+      matrix:
+        # develop targets Frappe develop (v17), whose changes land there first; version-16 is
+        # what sites run today. Frappe develop breaks on its own, so PRs run only version-16.
+        # Frappe develop also moves without Insights, so a nightly run on an unchanged
+        # Insights still runs that leg.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"frappe_branch": "version-16"}]'
+          || needs.changed.outputs.run == 'false'
+          && '[{"frappe_branch": "develop"}]'
+          || '[{"frappe_branch": "version-16"}, {"frappe_branch": "develop"}]') }}
+    name: Server (Frappe ${{ matrix.frappe_branch }})
     env:
       BENCH_PATH: /home/runner/pilot/benches/frappe-bench
       SITE_NAME: test_site
       DB_ROOT_PASSWORD: root
       ADMIN_PASSWORD: admin
-      FRAPPE_BRANCH: version-16
+      FRAPPE_BRANCH: ${{ matrix.frappe_branch }}
 
     services:
       mariadb:
-        # Frappe version-16 runs its own CI on 11.8, and a uuid `name` needs 10.7 or later
+        # Frappe version-16 and develop run their own CI on 11.8, and a uuid `name` needs 10.7 or later
         image: mariadb:11.8
         env:
           MYSQL_ROOT_PASSWORD: root
@@ -107,8 +119,9 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/uv
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
+          key: ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
           restore-keys: |
+            ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-
             ${{ runner.os }}-pip-
             ${{ runner.os }}-
 
@@ -180,7 +193,9 @@ jobs:
 
       # In this job, not a job of its own: each job takes a runner from the frappe
       # org's shared pool, and waits in its queue.
+      # One leg, so coverage compares like with like across commits.
       - name: Upload coverage data
+        if: matrix.frappe_branch == 'version-16'
         uses: codecov/codecov-action@v6
         with:
           name: Server
@@ -193,3 +208,56 @@ jobs:
       - name: Show Pilot logs on failure
         if: failure()
         run: cat "$RUNNER_TEMP/pilot.log" || true
+
+  report-failure:
+    name: Report failure
+    needs: tests
+    # `failure()` alone also counts a failed `changed` job, with no tests to report.
+    if: ${{ failure() && needs.tests.result == 'failure' && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # A scheduled run has no reviewer, and the develop leg runs on no PR.
+      # Without this a red nightly goes unnoticed.
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create server-tests-nightly \
+            --repo "$GITHUB_REPOSITORY" \
+            --description "Nightly server tests" \
+            --color d73a4a \
+            --force
+
+          failures=$(gh run view "$GITHUB_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json jobs \
+            --jq '.jobs[]
+              | select(.conclusion == "failure" and (.name | startswith("Server")))
+              | "- **\(.name)** failed at `\([.steps[] | select(.conclusion == "failure") | .name][0] // "unknown step")`."')
+
+          body=$(printf '%s\n\nRun: %s' "$failures" "$RUN_URL")
+
+          existing=$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --label server-tests-nightly \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number')
+
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body "$body"
+          else
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Nightly server tests are failing" \
+              --label server-tests-nightly \
+              --body "$body"
+          fi
