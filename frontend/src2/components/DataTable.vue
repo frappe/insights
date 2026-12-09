@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { Button, LoadingIndicator } from 'frappe-ui'
-import { useChartTokens } from 'frappe-ui/charts'
+import {
+	deltaDirection,
+	deltaTone,
+	formatCardDelta,
+	useChartTokens,
+	type DeltaTone,
+} from 'frappe-ui/charts'
 import { ExternalLink, Plus, Table2Icon } from 'lucide-vue-next'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { deltaOf } from '../charts/delta'
 import { usePagination } from '../composables/usePagination'
 import { createHeaders } from '../helpers'
 import { FIELDTYPES } from '../helpers/constants'
@@ -47,6 +54,7 @@ import { RESULT_GRID_HOST } from './result_pane/result_grid'
 import { useTableNumberFormats } from './table_number_formats'
 import DataTableColumn from './DataTableColumn.vue'
 import DataTableFooter from './DataTableFooter.vue'
+import TableChange, { type CellChange } from './TableChange.vue'
 
 const props = defineProps<{
 	columns: QueryResultColumn[] | undefined
@@ -564,6 +572,90 @@ function cellBar(colName: string, val: any): { width: number; labelWidth: string
 	}
 }
 
+// The `-7` inks v2's number card prints a change in: the stops that clear text
+// contrast on a bare cell, in both themes.
+const TONE_CLASSES: Record<DeltaTone, string> = {
+	positive: 'text-ink-green-7',
+	negative: 'text-ink-red-7',
+	neutral: 'text-ink-gray-6',
+}
+
+function presentNumber(value: any): number | null {
+	if (isEmpty(value) || value === '') return null
+	const number = Number(value)
+	return isNaN(number) ? null : number
+}
+
+/**
+ * A number's change from the column its change rule reads, printed through v2's
+ * delta helpers so it reads as a number card's does: the arrow, its ink, and the
+ * gap without a sign. An empty number has none, and neither has one with nothing
+ * to compare with: the number prints alone.
+ */
+function changeOf(
+	colName: string,
+	current: any,
+	against: any,
+	row?: QueryResultRow,
+): CellChange | undefined {
+	const againstName = againstColumns.value[colName]
+	const rule = ruleOf(colName, 'change_rules')
+	if (!againstName || !rule) return undefined
+	const show = rule.show ?? 'change'
+	const format = numberFormats.resolved.value(colName, row)
+	// A difference prints in the column's own places and shortens where the
+	// column does. A percent change has places of its own: one, in every row, so
+	// the changes line up whatever the column's numbers take.
+	const changeFormat = show === 'change' ? { ...format, decimals: 1, shorten: false } : format
+	const delta = {
+		...deltaOf(presentNumber(current), presentNumber(against), show, changeFormat),
+		negativeIsBetter: rule.negativeIsBetter,
+	}
+	const text = formatCardDelta(delta)
+	if (!text) return undefined
+	const label = props.columnLabel?.(againstName) ?? againstName
+	return {
+		direction: deltaDirection(delta),
+		toneClass: TONE_CLASSES[deltaTone(delta)],
+		text,
+		title: `${label}: ${_formatNumber(against, againstName, row)}`,
+	}
+}
+
+// Each row's changes, worked out once per grid: a cell reads its own twice, and
+// the column's width is read off all of them.
+const rowChanges = computed(() =>
+	(props.rows || []).map((row) => {
+		const changes: Record<string, CellChange | undefined> = {}
+		for (const [name, against] of Object.entries(againstColumns.value)) {
+			changes[name] = changeOf(name, row[name], row[against], row)
+		}
+		return changes
+	}),
+)
+
+const totalChanges = computed(() => {
+	const totals = totalPerColumn.value
+	const changes: Record<string, CellChange | undefined> = {}
+	if (!totals) return changes
+	for (const [name, against] of Object.entries(againstColumns.value)) {
+		changes[name] = changeOf(name, totals[name], totals[against])
+	}
+	return changes
+})
+
+/** The room a column holds for its widest change, so every row's change lines up. */
+const changeWidths = computed(() => {
+	const widths: Record<string, string> = {}
+	for (const name of Object.keys(againstColumns.value)) {
+		const changes = [...rowChanges.value.map((row) => row[name]), totalChanges.value[name]]
+		const longest = Math.max(0, ...changes.map((change) => change?.text.length ?? 0))
+		// the arrow and its gap beside the text
+		widths[name] = `calc(${longest}ch + 1rem)`
+	}
+	return widths
+})
+
 type CellPaint = Partial<CellFill> & { borderColor?: string }
 
 /**
@@ -811,6 +903,23 @@ function toggleNewColumn() {
 								>
 									{{ _formatNumber(row[col.name], col.name, row) }}
 								</span>
+								<TableChange
+									v-if="changeWidths[col.name]"
+									:change="rowChanges[idx][col.name]"
+									:width="changeWidths[col.name]"
+								/>
+							</div>
+							<div
+								v-else-if="changeWidths[col.name]"
+								class="flex items-center justify-end gap-2"
+							>
+								<span class="truncate">
+									{{ _formatNumber(row[col.name], col.name, row) }}
+								</span>
+								<TableChange
+									:change="rowChanges[idx][col.name]"
+									:width="changeWidths[col.name]"
+								/>
 							</div>
 							<template v-else-if="isNumberColumn(col.name)">
 								{{ _formatNumber(row[col.name], col.name, row) }}
@@ -876,11 +985,25 @@ function toggleNewColumn() {
 								...getColumnWidthStyle(col.name),
 							}"
 						>
-							{{
-								isNumberColumn(col.name)
-									? _formatNumber(totalPerColumn[col.name], col.name)
-									: ''
-							}}
+							<div
+								v-if="changeWidths[col.name]"
+								class="flex items-center justify-end gap-2"
+							>
+								<span class="truncate">
+									{{ _formatNumber(totalPerColumn[col.name], col.name) }}
+								</span>
+								<TableChange
+									:change="totalChanges[col.name]"
+									:width="changeWidths[col.name]"
+								/>
+							</div>
+							<template v-else>
+								{{
+									isNumberColumn(col.name)
+										? _formatNumber(totalPerColumn[col.name], col.name)
+										: ''
+								}}
+							</template>
 						</td>
 
 						<td

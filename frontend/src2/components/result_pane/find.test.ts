@@ -36,6 +36,12 @@ describe('findRows', () => {
 	it('treats a null cell as empty rather than as "null"', () => {
 		expect(findRows(rows, 'null')).toEqual([])
 	})
+
+	// @feature dashboard.card-find charts.table-change-from
+	it('keeps no row for a value only a column the grid hides holds', () => {
+		expect(findRows(rows, '120', new Set(['amount']))).toEqual([])
+		expect(findRows(rows, 'acme', new Set(['amount']))).toEqual([rows[0]])
+	})
 })
 
 describe('findColumns', () => {

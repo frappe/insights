@@ -56,28 +56,37 @@ export function useTableNumberFormats(source: () => TableNumberFormatSource) {
 			}
 			return found
 		}
-		return (format: ResolvedNumberFormat, columnNames: string[]): NumberFormatter => {
+		return (format: ResolvedNumberFormat, columnNames: string[]): ResolvedNumberFormat => {
 			const stated =
 				format.shorten ||
 				format.decimals !== undefined ||
 				format.unit_decimals !== undefined
-			if (stated) return (value: any) => printNumber(value, format)
+			if (stated) return format
 			const decimals = Math.max(0, ...columnNames.map((name) => placesOf(name, format.scale)))
-			return (value: any) => printNumber(value, { ...format, decimals })
+			return { ...format, decimals }
 		}
 	})
 
-	const cell = computed(() => {
+	const printerOf = (format: ResolvedNumberFormat): NumberFormatter => {
+		return (value: any) => printNumber(value, format)
+	}
+
+	/**
+	 * The format a column's cells print in, places included. A change beside a
+	 * cell reads it, so the change prints in the column's places and shortens only
+	 * where the column does.
+	 */
+	const resolved = computed(() => {
 		const { numberFormat, numberFormats, columnFormats = {}, rows = [] } = source()
 		const config = { number_format: numberFormat, number_formats: numberFormats }
-		const formatterOf = places.value
-		const cache = new Map<string, NumberFormatter>()
-		return (columnName: string, row?: QueryResultRow): NumberFormatter => {
+		const placed = places.value
+		const cache = new Map<string, ResolvedNumberFormat>()
+		return (columnName: string, row?: QueryResultRow): ResolvedNumberFormat => {
 			const over = row ? [row] : rows
 			const key = `${columnName}\0${carriedCurrency(over, columnName)}`
 			let format = cache.get(key)
 			if (!format) {
-				format = formatterOf(
+				format = placed(
 					numberFormatOf(
 						config,
 						{ measure_name: columnName, format: columnFormats[columnName] },
@@ -85,6 +94,22 @@ export function useTableNumberFormats(source: () => TableNumberFormatSource) {
 					),
 					[columnName],
 				)
+				cache.set(key, format)
+			}
+			return format
+		}
+	})
+
+	const cell = computed(() => {
+		const { rows = [] } = source()
+		const formatOf = resolved.value
+		const cache = new Map<string, NumberFormatter>()
+		return (columnName: string, row?: QueryResultRow): NumberFormatter => {
+			const over = row ? [row] : rows
+			const key = `${columnName}\0${carriedCurrency(over, columnName)}`
+			let format = cache.get(key)
+			if (!format) {
+				format = printerOf(formatOf(columnName, row))
 				cache.set(key, format)
 			}
 			return format
@@ -100,7 +125,7 @@ export function useTableNumberFormats(source: () => TableNumberFormatSource) {
 			numberColumns,
 		} = source()
 		const config = { number_format: numberFormat, number_formats: numberFormats }
-		const formatterOf = places.value
+		const placed = places.value
 		const fallback = plain.value
 		const cache = new Map<string, NumberFormatter>()
 		return (row?: QueryResultRow): NumberFormatter => {
@@ -108,21 +133,22 @@ export function useTableNumberFormats(source: () => TableNumberFormatSource) {
 			const key = numberColumns.map((name) => carriedCurrency(over, name)).join('\0')
 			let format = cache.get(key)
 			if (!format) {
-				const resolved = numberColumns.map((name) =>
+				const formats = numberColumns.map((name) =>
 					numberFormatOf(
 						config,
 						{ measure_name: name, format: columnFormats[name] },
 						over,
 					),
 				)
-				const printed = new Set(resolved.map((one) => JSON.stringify(one)))
+				const printed = new Set(formats.map((one) => JSON.stringify(one)))
 				// A row total sums every column, so it keeps the places of the longest.
-				format = printed.size === 1 ? formatterOf(resolved[0], numberColumns) : fallback
+				format =
+					printed.size === 1 ? printerOf(placed(formats[0], numberColumns)) : fallback
 				cache.set(key, format)
 			}
 			return format
 		}
 	})
 
-	return { plain, cell, rowTotal }
+	return { plain, cell, rowTotal, resolved }
 }

@@ -232,6 +232,14 @@ export function changeColumns(
 	return result
 }
 
+/** The columns change rules read from, which a grid leaves out. */
+export function hiddenColumns(
+	formats: FormattingMode[] | undefined,
+	columnNames: string[],
+): Set<string> {
+	return new Set(Object.values(changeColumns(rulesByColumn(formats, columnNames), columnNames)))
+}
+
 // helper functions for date comparison
 function isSameDay(date1: Date, date2: Date): boolean {
 	return (

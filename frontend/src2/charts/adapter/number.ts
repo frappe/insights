@@ -11,7 +11,7 @@ import type {
 	NumberTarget,
 } from '../../types/chart.types'
 import type { Dimension, Measure, QueryResultRow } from '../../types/query.types'
-import { percentChange } from '../delta'
+import { deltaOf } from '../delta'
 import { numberFormatOf, printNumber } from '../number_format'
 import { LAST_YEAR, periodOf, previousWindowLabel, windowShiftLabel } from '../window'
 import NumberCards from '../components/NumberCards.vue'
@@ -169,12 +169,11 @@ function readingOf(
 	if (options.info) card.info = options.info
 	if (format.prefix) card.prefix = format.prefix
 	if (format.suffix) card.suffix = format.suffix
-	// The card prints the prefixes and suffixes around what `format` and
-	// `deltaFormat` return, and the value is already scaled, so the formatter
-	// prints digits alone.
+	// The card prints the prefixes and suffixes around what `format` returns,
+	// and the value is already scaled, so the formatter prints digits alone.
+	// `deltaOf` prints the delta the same way.
 	const digits = { ...format, prefix: undefined, suffix: undefined, scale: 1 }
 	card.format = (value) => printNumber(value, digits)
-	card.deltaFormat = card.format
 
 	const { target, comparison } = options
 
@@ -196,22 +195,7 @@ function readingOf(
 
 	const row = deltaRowOf(config, rows, readings, target, comparison, comparisonRows)
 	if (row) {
-		const { against } = row
-		if (row.show === 'delta') {
-			// A gap in the value's own units keeps the value's own units, so
-			// the percent Measure's scaling applies to it too.
-			card.delta = latest === null || against === null ? null : scale(latest - against)
-			if (format.prefix) card.deltaPrefix = format.prefix
-			// A percent Measure's gap is points, not percent: the reading and what
-			// it is measured against are both percentages, so the shift between
-			// them is a change in percentage points, not a further percent change.
-			// Every other unit already stands on the value line above, and
-			// repeating it here only crowds the delta row out of its single line.
-			if (measure.format === 'percent') card.deltaSuffix = ' ' + __('pts')
-		} else {
-			card.delta = percentChange(latest, against)
-			card.deltaSuffix = '%'
-		}
+		Object.assign(card, deltaOf(latest, row.against, row.show, format))
 		// The card prints no figure for a missing change, and a bare caption
 		// reads as though the change were the caption itself.
 		const caption = card.delta === null ? ['—', row.label].filter(Boolean).join(' ') : row.label
