@@ -29,7 +29,7 @@ permissions:
 jobs:
   changed:
     # A scheduled run on a develop that has not moved since the last green one
-    # would repeat that run. One API call here is cheaper than the bench.
+    # would repeat the version-16 leg. One API call here is cheaper than the bench.
     name: New commits
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
@@ -51,22 +51,30 @@ jobs:
     needs: changed
     # `!cancelled()` so the tests run when `changed` is skipped, as it is off schedule.
     if: >-
-      !cancelled() && needs.changed.outputs.run != 'false' &&
+      !cancelled() &&
       !(github.event_name == 'pull_request' && github.event.pull_request.draft)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-    name: Server
+      matrix:
+        # develop targets Frappe develop (v17), whose changes land there first; version-16 is
+        # what sites run today. Frappe develop moves without Insights, so a nightly run on an
+        # unchanged Insights still runs that leg.
+        include: >-
+          ${{ fromJSON(needs.changed.outputs.run == 'false'
+          && '[{"frappe_branch": "develop"}]'
+          || '[{"frappe_branch": "version-16"}, {"frappe_branch": "develop"}]') }}
+    name: Server (Frappe ${{ matrix.frappe_branch }})
     env:
       BENCH_PATH: /home/runner/pilot/benches/frappe-bench
       SITE_NAME: test_site
       DB_ROOT_PASSWORD: root
       ADMIN_PASSWORD: admin
-      FRAPPE_BRANCH: version-16
+      FRAPPE_BRANCH: ${{ matrix.frappe_branch }}
 
     services:
       mariadb:
-        # Frappe version-16 runs its own CI on 11.8, and a uuid `name` needs 10.7 or later
+        # Frappe version-16 and develop run their own CI on 11.8, and a uuid `name` needs 10.7 or later
         image: mariadb:11.8
         env:
           MYSQL_ROOT_PASSWORD: root
@@ -180,7 +188,9 @@ jobs:
 
       # In this job, not a job of its own: each job takes a runner from the frappe
       # org's shared pool, and waits in its queue.
+      # One leg, so coverage compares like with like across commits.
       - name: Upload coverage data
+        if: matrix.frappe_branch == 'version-16'
         uses: codecov/codecov-action@v6
         with:
           name: Server
