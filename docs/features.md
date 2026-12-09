@@ -191,6 +191,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | charts.table-color-scale | A user colors cells by magnitude. |
 | charts.table-deviation-formatting | A user tints the cells of a Table column that sit clearly above or below the column's median or average, leaves the rest plain, and a reader sees why on hover. |
 | charts.table-data-bars | A user draws a bar beside each number of a Table column, scaled to the column's largest value. |
+| charts.table-change-from | A user prints a Table column's number with its change from another column the query returns, and that column leaves the grid. |
 | charts.table-blank-empty-cells | A user leaves a Table chart's missing numbers blank instead of printing them as 0. |
 | charts.table-conditional-formatting | A user adds a formatting rule to a Table chart and it reaches the column, or every pivoted column, it names. |
 | charts.table-header-sort | A user sorts a Table chart by clicking a column header, and the sort is saved to the chart. A reader who may read its rows sorts their own view without changing the chart. |

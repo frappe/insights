@@ -3,6 +3,7 @@ import { ChartContainer } from 'frappe-ui/charts'
 import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
 import DataTable from '../../components/DataTable.vue'
 import { findRows } from '../../components/result_pane/find'
+import { hiddenColumns } from '../../query/components/formatting_utils'
 import ResultFooter from '../../components/result_pane/ResultFooter.vue'
 import ResultStatus from '../../components/result_pane/ResultStatus.vue'
 import { usePagination } from '../../composables/usePagination'
@@ -26,7 +27,14 @@ const emit = defineEmits<{
 // the server kept back. A host with no find box provides none and every row
 // stands.
 const findText = inject(tableFindKey, ref(''))
-const matches = computed(() => findRows(props.rows, findText.value))
+// A column a change rule reads from is not on the grid, so it keeps no row.
+const hidden = computed(() =>
+	hiddenColumns(
+		props.formatGroup?.formats,
+		props.columns.map((column) => column.name),
+	),
+)
+const matches = computed(() => findRows(props.rows, findText.value, hidden.value))
 
 const pagination = usePagination({
 	pageSize: () => props.page?.size ?? 100,

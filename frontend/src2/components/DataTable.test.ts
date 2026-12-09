@@ -223,3 +223,218 @@ describe('a table that prints a missing number as 0', () => {
 		expect(empty).not.toContain('background-color')
 	})
 })
+
+describe('a column printed with its change from another', () => {
+	const columns = [
+		{ name: 'country', type: 'String' },
+		{ name: 'Signups', type: 'Integer' },
+		{ name: 'Signups previous', type: 'Integer' },
+		{ name: 'Trials', type: 'Integer' },
+	]
+	const rows = [
+		{ country: 'India', Signups: 2890, 'Signups previous': 3147, Trials: 40 },
+		{ country: 'Egypt', Signups: 410, 'Signups previous': 399, Trials: 7 },
+	]
+	const formats = [
+		{
+			mode: 'change_rules',
+			column: { column_name: 'Signups' },
+			against: { column_name: 'Signups previous' },
+		},
+	]
+
+	// @feature charts.table-change-from
+	it('leaves the compared column out of the header, the cells and the row total', async () => {
+		const html = await grid({ columns, rows, formatGroup: { formats }, showRowTotals: true })
+
+		expect(html).not.toContain('data-column-name="Signups previous"')
+		expect(html).not.toMatch(/>\s*3,147\s*</)
+		// 2,890 + 40, not 2,890 + 3,147 + 40
+		expect(html).toMatch(/>\s*2,930\s*</)
+	})
+
+	const changeOf = (html: string, value: string) =>
+		html.match(
+			new RegExp(`>\\s*${value}\\s*</span>\\s*(<span[^>]*>[\\s\\S]*?</span>)\\s*</div>`),
+		)?.[1]
+
+	// @feature charts.table-change-from
+	it('prints the change beside the number, as a number card prints it', async () => {
+		const html = await grid({ columns, rows, formatGroup: { formats } })
+
+		// 2,890 against 3,147 fell 8.17%: a red down arrow and the gap unsigned,
+		// to one place
+		const fall = changeOf(html, '2,890')!
+		expect(fall).toContain('text-ink-red-7')
+		expect(fall).toContain('lucide-arrow-down-left')
+		expect(fall).toMatch(/>\s*8\.2%\s*</)
+		expect(fall).toContain('title="Signups previous: 3,147"')
+		const rise = changeOf(html, '410')!
+		expect(rise).toContain('text-ink-green-7')
+		expect(rise).toContain('lucide-arrow-up-right')
+	})
+
+	// @feature charts.table-change-from
+	it('prints a difference in the column’s own units, and flips the colors where lower is better', async () => {
+		const html = await grid({
+			columns,
+			rows,
+			formatGroup: { formats: [{ ...formats[0], show: 'delta', negativeIsBetter: true }] },
+		})
+
+		const fall = changeOf(html, '2,890')!
+		expect(fall).toMatch(/>\s*257\s*</)
+		expect(fall).toContain('text-ink-green-7')
+		expect(fall).toContain('lucide-arrow-down-left')
+	})
+
+	// @feature charts.table-change-from
+	it("prints a percent's difference in points, not shortened", async () => {
+		const html = await grid({
+			columns: [
+				{ name: 'app', type: 'String' },
+				{ name: 'Paid', type: 'Decimal' },
+				{ name: 'Paid before', type: 'Decimal' },
+			],
+			rows: [{ app: 'CRM', Paid: 0.412, 'Paid before': 0.389 }],
+			columnFormats: { Paid: 'percent', 'Paid before': 'percent' },
+			formatGroup: {
+				formats: [
+					{
+						mode: 'change_rules',
+						column: { column_name: 'Paid' },
+						against: { column_name: 'Paid before' },
+						show: 'delta',
+					},
+				],
+			},
+		})
+
+		expect(changeOf(html, '41.2%')).toMatch(/>\s*2\.3 pts\s*</)
+	})
+
+	// @feature charts.table-change-from charts.table-blank-empty-cells
+	it('prints no change for an empty number or one with nothing to compare with', async () => {
+		const html = await grid({
+			columns,
+			rows: [
+				{ country: 'India', Signups: null, 'Signups previous': 3147, Trials: 40 },
+				{ country: 'Egypt', Signups: 410, 'Signups previous': null, Trials: 7 },
+			],
+			formatGroup: { formats },
+			replaceNullsWithZeros: false,
+		})
+
+		expect(html).not.toContain('lucide-arrow')
+		expect(html).toMatch(/>\s*410\s*</)
+	})
+
+	// @feature charts.table-change-from charts.table-totals
+	it("prints the total's change from the compared column's total", async () => {
+		const html = await grid({ columns, rows, formatGroup: { formats }, showColumnTotals: true })
+
+		// 3,300 against 3,546
+		const total = changeOf(html, '3,300')!
+		expect(total).toContain('lucide-arrow-down-left')
+		expect(total).toMatch(/>\s*6\.9%\s*</)
+	})
+
+	// @feature charts.table-change-from
+	it('prints a change on a tinted cell in the ink the tint picked, with its arrow', async () => {
+		const html = await grid({
+			columns,
+			rows,
+			formatGroup: {
+				formats: [
+					...formats,
+					{ mode: 'deviation_rules', column: { column_name: 'Signups' } },
+				],
+			},
+		})
+
+		const fall = changeOf(html, '2,890')!
+		expect(fall).not.toContain('text-ink-red-7')
+		expect(fall).toContain('lucide-arrow-down-left')
+		expect(html).toContain('background-color')
+	})
+
+	// @feature charts.table-change-from charts.table-totals
+	it('prints no change on a total when a row has only one of the two numbers', async () => {
+		const html = await grid({
+			columns,
+			rows: [...rows, { country: 'Peru', Signups: 90, 'Signups previous': null, Trials: 1 }],
+			formatGroup: { formats },
+			showColumnTotals: true,
+			replaceNullsWithZeros: false,
+		})
+
+		// 3,390 against 3,546 would count Peru's 90 against nothing
+		expect(html).toMatch(/>\s*3,390\s*</)
+		expect(changeOf(html, '3,390')).not.toContain('lucide-arrow')
+		expect(changeOf(html, '3,390')).not.toMatch(/%/)
+	})
+
+	// @feature charts.table-change-from charts.table-color-scale
+	it("leaves the compared column's numbers out of a color scale shared across columns", async () => {
+		const scale = { mode: 'color_scale', column: { column_name: 'India' } }
+		const cellOf = (html: string, value: string) =>
+			html.match(
+				new RegExp(`<td[^>]*>\\s*<div[^>]*>\\s*<span[^>]*>\\s*${value}\\s*<`),
+			)?.[0] ?? html.match(new RegExp(`<td[^>]*>\\s*${value}\\s*<`))?.[0]
+		const shown = await grid({
+			columns: [
+				{ name: 'week', type: 'String' },
+				{ name: 'Signups___India', type: 'Integer' },
+			],
+			rows: [
+				{ week: 'W1', Signups___India: 100 },
+				{ week: 'W2', Signups___India: 200 },
+			],
+			formatGroup: { formats: [scale] },
+		})
+		const hidden = await grid({
+			columns: [
+				{ name: 'week', type: 'String' },
+				{ name: 'Signups___India', type: 'Integer' },
+				{ name: 'Signups previous___India', type: 'Integer' },
+			],
+			rows: [
+				{ week: 'W1', Signups___India: 100, 'Signups previous___India': 1000 },
+				{ week: 'W2', Signups___India: 200, 'Signups previous___India': 2000 },
+			],
+			formatGroup: { formats: [scale, ...formats] },
+		})
+
+		const style = (html: string) => cellOf(html, '200')?.match(/style="([^"]*)"/)?.[1]
+		expect(style(shown)).toContain('background-color')
+		expect(style(hidden)).toBe(style(shown))
+	})
+
+	// @feature charts.table-change-from
+	it('reads each pivot column against the compared measure under the same value', async () => {
+		const html = await grid({
+			columns: [
+				{ name: 'week', type: 'String' },
+				{ name: 'Signups___India', type: 'Integer' },
+				{ name: 'Signups previous___India', type: 'Integer' },
+				{ name: 'Signups___Egypt', type: 'Integer' },
+				{ name: 'Signups previous___Egypt', type: 'Integer' },
+			],
+			rows: [
+				{
+					week: 'W1',
+					Signups___India: 200,
+					'Signups previous___India': 100,
+					Signups___Egypt: 50,
+					'Signups previous___Egypt': 100,
+				},
+			],
+			formatGroup: { formats },
+		})
+
+		expect(html).not.toContain('data-column-name="Signups previous___India"')
+		expect(changeOf(html, '200')).toMatch(/>\s*100\.0%\s*</)
+		expect(changeOf(html, '50')).toMatch(/>\s*50\.0%\s*</)
+		expect(changeOf(html, '200')).toContain('title="Signups previous (India): 100"')
+	})
+})

@@ -28,7 +28,7 @@ const current = reactive<FormattingMode>(
 		  } as any),
 )
 
-const SCALE_MODES = ['color_scale', 'deviation_rules', 'data_bars'] as const
+const SCALE_MODES = ['color_scale', 'deviation_rules', 'data_bars', 'change_rules'] as const
 const selectedFormatMode = ref<FormatType>(
 	(SCALE_MODES as readonly string[]).includes(current.mode)
 		? (current.mode as FormatType)
@@ -46,6 +46,9 @@ function applyFormatting() {
 	const group: FormatGroupArgs = { formats: [current], columns: [current.column] }
 	emit('select', group)
 }
+
+// A change rule with nothing to compare with changes nothing in the table.
+const isComplete = computed(() => current.mode !== 'change_rules' || !!current.against?.column_name)
 
 const hasChanged = computed(() => {
 	if (!props.initialRule) return true
@@ -71,6 +74,7 @@ const hasChanged = computed(() => {
 					{ label: __('Color scale'), value: 'color_scale' },
 					{ label: __('Above or below normal'), value: 'deviation_rules' },
 					{ label: __('Data bars'), value: 'data_bars' },
+					{ label: __('Change from'), value: 'change_rules' },
 				]"
 			>
 			</FormControl>
@@ -85,7 +89,7 @@ const hasChanged = computed(() => {
 			<Button
 				label="Apply"
 				variant="solid"
-				:disabled="!hasChanged"
+				:disabled="!hasChanged || !isComplete"
 				@click="applyFormatting"
 			/>
 		</div>

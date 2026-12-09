@@ -12,6 +12,7 @@ import { column } from '../helpers'
 import { __ } from '../../translation'
 import {
 	cell_rules,
+	change_rules,
 	color_scale,
 	ConditionalOperator,
 	data_bars,
@@ -72,6 +73,14 @@ function newScaleFormat(
 	}
 	if (mode === 'data_bars') {
 		return { mode, column: formatColumn } satisfies data_bars
+	}
+	if (mode === 'change_rules') {
+		return {
+			mode,
+			column: formatColumn,
+			against: column(''),
+			show: 'change',
+		} satisfies change_rules
 	}
 	return {
 		mode: 'color_scale',
@@ -149,6 +158,12 @@ function onColumnChange(column_name: string) {
 	if (props.formatMode === 'cell_rules') {
 		const ruleType = getRuleTypeForColumn(column_name)
 		createNewFormat(ruleType, column_name)
+	} else if (props.formatMode === 'change_rules') {
+		// The comparison still holds for another column, unless that column is
+		// the one it was compared with.
+		const kept = format.value as change_rules
+		const against = kept.against?.column_name === column_name ? column('') : kept.against
+		format.value = { ...kept, column: column(column_name), against } satisfies change_rules
 	} else {
 		format.value = newScaleFormat(props.formatMode, column(column_name))
 	}
@@ -175,6 +190,17 @@ const availableColumns = computed(() => {
 
 	return options
 })
+
+// The column a change is read from is any other number column: the one the
+// change prints in cannot be measured against itself.
+const againstColumns = computed(() =>
+	availableColumns.value.filter((option) => option.value !== format.value.column?.column_name),
+)
+
+const changeShowOptions = [
+	{ label: __('% change'), value: 'change' },
+	{ label: __('Difference'), value: 'delta' },
+]
 
 const highlightColorOptions = [
 	{ label: __('Red'), value: 'red' },
@@ -363,6 +389,12 @@ const isRankValueRule = computed(() => {
 	return ['top_n', 'bottom_n', 'top_percent', 'bottom_percent'].includes(op)
 })
 
+const isInvalidAgainst = computed(() => {
+	if (props.formatMode !== 'change_rules') return false
+	const against = (format.value as change_rules).against?.column_name
+	return !!(against && !againstColumns.value.find((col) => col.value === against))
+})
+
 const isInvalidColumn = computed(() => {
 	return !!(
 		format.value.column.column_name &&
@@ -491,6 +523,32 @@ const isInvalidColumn = computed(() => {
 					<span class="text-sm text-ink-gray-6">{{ row.label }}</span>
 				</div>
 			</div>
+		</div>
+
+		<div v-else-if="props.formatMode === 'change_rules'" class="flex w-full flex-col gap-3">
+			<Combobox
+				:label="__('Compare with')"
+				:placeholder="__('Column')"
+				:modelValue="(format as change_rules).against?.column_name"
+				:options="againstColumns"
+				@update:modelValue="(format as change_rules).against = column($event)"
+			/>
+			<p v-if="isInvalidAgainst" class="-mt-2 text-xs text-ink-red-5">
+				{{ __('This column is not in the chart any more. Pick another one.') }}
+			</p>
+			<div class="flex flex-col gap-1.5">
+				<span class="text-xs text-ink-gray-5">{{ __('Show') }}</span>
+				<TabButtons
+					:options="changeShowOptions"
+					:modelValue="(format as change_rules).show || 'change'"
+					@update:modelValue="(format as change_rules).show = $event"
+				/>
+			</div>
+			<Toggle
+				:label="__('Negative is better')"
+				:modelValue="Boolean((format as change_rules).negativeIsBetter)"
+				@update:modelValue="(format as change_rules).negativeIsBetter = $event || undefined"
+			/>
 		</div>
 
 		<!-- a bar needs nothing but its column -->

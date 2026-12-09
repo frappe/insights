@@ -1,4 +1,5 @@
 import { Column } from '../../types/query.types'
+import type { NumberComparisonShow } from '../../types/chart.types'
 
 export type ConditionalColor = 'red' | 'amber' | 'green'
 
@@ -109,10 +110,31 @@ export type data_bars = {
 }
 
 /**
+ * Prints a column's number with, after it, its gap to a second column the query
+ * returns, such as last period's number, and hides that second column from the
+ * grid. `show` and `negativeIsBetter` mean what they mean on a number card.
+ */
+export type change_rules = {
+	mode: 'change_rules'
+	column: Column
+	/** The column the gap is measured from. */
+	against: Column
+	/** `change` as a percent of `against`, `delta` in the column's own units. Defaults to `change`. */
+	show?: NumberComparisonShow
+	/** Colors a fall as good news, for a number such as cost or churn. */
+	negativeIsBetter?: boolean
+}
+
+/**
  * What the dialog's Format Type picks. Highlight cells covers the value, rank,
  * text and date rules a column's type allows; each of the others is one mode.
  */
-export type FormatType = 'cell_rules' | 'color_scale' | 'deviation_rules' | 'data_bars'
+export type FormatType =
+	| 'cell_rules'
+	| 'color_scale'
+	| 'deviation_rules'
+	| 'data_bars'
+	| 'change_rules'
 
 // rule and color scale based coloring of cell
 export type FormattingMode =
@@ -123,6 +145,7 @@ export type FormattingMode =
 	| rank_rules
 	| deviation_rules
 	| data_bars
+	| change_rules
 
 /**
  * ibis pivots to `{measure}___{value1}___{value2}`, so the measure is the first
@@ -166,6 +189,55 @@ export function rulesByColumn(
 	})
 
 	return result
+}
+
+/**
+ * The rendered column a change rule measures one column's gap from, or nothing
+ * when the query does not return it. A pivot renders a measure once per value,
+ * `Revenue___India`, so a rule that names the measure `Revenue previous` reads
+ * `Revenue previous___India` there: the measure part is swapped and the values
+ * kept. A name with values of its own is a rendered column and is taken as is.
+ */
+export function againstColumnOf(
+	columnName: string,
+	rule: Pick<change_rules, 'against'>,
+	columnNames: string[],
+): string | undefined {
+	const against = rule.against?.column_name
+	if (!against) return undefined
+	const values = columnName.split('___').slice(1)
+	const name = against.includes('___') ? against : [against, ...values].join('___')
+	if (name === columnName || !columnNames.includes(name)) return undefined
+	return name
+}
+
+/**
+ * Which column each change rule reads its gap from, by the column it prints in.
+ * A column reads one change; a column another one reads from is not shown.
+ */
+export function changeColumns(
+	rules: Record<string, FormattingMode[]>,
+	columnNames: string[],
+): Record<string, string> {
+	const result: Record<string, string> = {}
+	for (const [name, formats] of Object.entries(rules)) {
+		const rule = formats.find((format) => format.mode === 'change_rules')
+		if (!rule) continue
+		const against = againstColumnOf(name, rule as change_rules, columnNames)
+		if (against) result[name] = against
+	}
+	// a column that is hidden prints nothing, so it cannot hold a change either
+	const hidden = new Set(Object.values(result))
+	for (const name of Object.keys(result)) if (hidden.has(name)) delete result[name]
+	return result
+}
+
+/** The columns change rules read from, which a grid leaves out. */
+export function hiddenColumns(
+	formats: FormattingMode[] | undefined,
+	columnNames: string[],
+): Set<string> {
+	return new Set(Object.values(changeColumns(rulesByColumn(formats, columnNames), columnNames)))
 }
 
 // helper functions for date comparison
