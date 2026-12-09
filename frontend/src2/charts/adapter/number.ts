@@ -11,6 +11,7 @@ import type {
 	NumberTarget,
 } from '../../types/chart.types'
 import type { Dimension, Measure, QueryResultRow } from '../../types/query.types'
+import { percentChange } from '../delta'
 import { numberFormatOf, printNumber } from '../number_format'
 import { LAST_YEAR, periodOf, previousWindowLabel, windowShiftLabel } from '../window'
 import NumberCards from '../components/NumberCards.vue'
@@ -350,19 +351,6 @@ function comparisonNumber(
 	const row = comparisonRows?.[comparison.source]
 	if (row === undefined) return undefined
 	return row === null ? null : readings[row] ?? null
-}
-
-/**
- * The change from what the reading is measured against, as a share of it. Signed the way
- * the data moved: v2 flips the colors for a Measure where down is better, so
- * flipping the number here too would flip it back.
- *
- * Nothing to compare with — a missing number, or one of zero — leaves the figure
- * empty.
- */
-function percentChange(current: number | null, against: number | null): number | null {
-	if (current === null || against === null || against === 0) return null
-	return ((current - against) / Math.abs(against)) * 100
 }
 
 /**

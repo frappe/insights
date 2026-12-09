@@ -13,6 +13,7 @@ import {
 	applyTextRule,
 	barWidth,
 	cell_rules,
+	changeColumns,
 	columnBaseline,
 	columnMax,
 	date_rules,
@@ -82,8 +83,8 @@ const props = defineProps<{
 }>()
 
 const headers = computed(() => {
-	if (!props.columns?.length) return []
-	return createHeaders(props.columns, props.columnLabel)
+	if (!visibleColumns.value.length) return []
+	return createHeaders(visibleColumns.value, props.columnLabel)
 })
 
 const columnsMeta = computed(() => {
@@ -132,7 +133,7 @@ function getColumnWidth(column: string) {
 }
 
 const stickyColumnPositions = computed(() => {
-	const columns = props.columns || []
+	const columns = visibleColumns.value
 	const stickyColumns = props.stickyColumns || []
 	const positions: Record<string, string> = {}
 
@@ -202,7 +203,7 @@ const totalPerRow = computed(() => {
 
 	const totals: Record<number, number> = {}
 	rows.forEach((row, idx) => {
-		totals[idx] = columns.reduce((acc, col) => {
+		totals[idx] = visibleColumns.value.reduce((acc, col) => {
 			if (isNumberColumn(col.name)) {
 				return acc + (row[col.name] as number)
 			}
@@ -213,8 +214,9 @@ const totalPerRow = computed(() => {
 })
 
 const totalColumnTotal = computed(() => {
-	if (!props.showColumnTotals || !totalPerColumn.value) return
-	return Object.values(totalPerColumn.value).reduce((acc, val) => acc + val, 0)
+	const totals = totalPerColumn.value
+	if (!props.showColumnTotals || !totals) return
+	return visibleColumns.value.reduce((acc, col) => acc + (totals[col.name] ?? 0), 0)
 })
 
 // The cursor is the host's: a pane above passes the page down and slices the
@@ -246,6 +248,21 @@ const formattingRulesByColumn = computed(() =>
 		(props.columns || []).map((col) => col.name),
 	),
 )
+
+// A column a change rule reads its gap from is printed inside the column it is
+// read against, so the grid leaves it out: no header, no cells, no total. The
+// rows keep it, which is what the change and a drilldown read.
+const againstColumns = computed(() =>
+	changeColumns(
+		formattingRulesByColumn.value,
+		(props.columns || []).map((col) => col.name),
+	),
+)
+
+const visibleColumns = computed(() => {
+	const hidden = new Set(Object.values(againstColumns.value))
+	return (props.columns || []).filter((col) => !hidden.has(col.name))
+})
 
 // Every column's values, read once per grid: a scale and a rank rule both ask
 // for them per cell, and a grid has thousands of cells. They are the rows the
@@ -752,7 +769,7 @@ function toggleNewColumn() {
 						</td>
 
 						<td
-							v-for="col in props.columns"
+							v-for="col in visibleColumns"
 							class="group/cell h-8 border-b border-r px-3 text-ink-gray-7 leading-5 py-1.5"
 							:class="[
 								getTextWrapClass(col.name),
@@ -848,7 +865,7 @@ function toggleNewColumn() {
 					>
 						<td class="h-8 whitespace-nowrap border-b border-r border-t px-3"></td>
 						<td
-							v-for="col in props.columns"
+							v-for="col in visibleColumns"
 							class="h-8 truncate border-b border-r border-t px-3 font-bold text-ink-gray-7"
 							:class="[
 								isNumberColumn(col.name) ? 'tnum text-right' : 'text-left',

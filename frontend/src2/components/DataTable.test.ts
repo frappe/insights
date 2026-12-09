@@ -223,3 +223,33 @@ describe('a table that prints a missing number as 0', () => {
 		expect(empty).not.toContain('background-color')
 	})
 })
+
+describe('a column printed with its change from another', () => {
+	const columns = [
+		{ name: 'country', type: 'String' },
+		{ name: 'Signups', type: 'Integer' },
+		{ name: 'Signups previous', type: 'Integer' },
+		{ name: 'Trials', type: 'Integer' },
+	]
+	const rows = [
+		{ country: 'India', Signups: 2890, 'Signups previous': 3147, Trials: 40 },
+		{ country: 'Egypt', Signups: 410, 'Signups previous': 399, Trials: 7 },
+	]
+	const formats = [
+		{
+			mode: 'change_rules',
+			column: { column_name: 'Signups' },
+			against: { column_name: 'Signups previous' },
+		},
+	]
+
+	// @feature charts.table-change-from
+	it('leaves the compared column out of the header, the cells and the row total', async () => {
+		const html = await grid({ columns, rows, formatGroup: { formats }, showRowTotals: true })
+
+		expect(html).not.toContain('Signups previous')
+		expect(html).not.toMatch(/>\s*3,147\s*</)
+		// 2,890 + 40, not 2,890 + 3,147 + 40
+		expect(html).toMatch(/>\s*2,930\s*</)
+	})
+})

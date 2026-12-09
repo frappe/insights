@@ -28,7 +28,7 @@ const current = reactive<FormattingMode>(
 		  } as any),
 )
 
-const SCALE_MODES = ['color_scale', 'deviation_rules', 'data_bars'] as const
+const SCALE_MODES = ['color_scale', 'deviation_rules', 'data_bars', 'change_rules'] as const
 const selectedFormatMode = ref<FormatType>(
 	(SCALE_MODES as readonly string[]).includes(current.mode)
 		? (current.mode as FormatType)
@@ -71,6 +71,7 @@ const hasChanged = computed(() => {
 					{ label: __('Color scale'), value: 'color_scale' },
 					{ label: __('Above or below normal'), value: 'deviation_rules' },
 					{ label: __('Data bars'), value: 'data_bars' },
+					{ label: __('Change from'), value: 'change_rules' },
 				]"
 			>
 			</FormControl>

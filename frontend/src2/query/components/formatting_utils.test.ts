@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	applyDateRule,
 	applyRankRule,
+	againstColumnOf,
 	barWidth,
+	changeColumns,
 	columnBaseline,
 	columnMax,
 	deviationOf,
@@ -221,5 +223,45 @@ describe('a bar in each cell', () => {
 		expect(barWidth(-4, 10)).toBeUndefined()
 		expect(barWidth(5, columnMax([0, -2, null]))).toBeUndefined()
 		expect(columnMax([null, undefined])).toBeUndefined()
+	})
+})
+
+describe('a column read against another', () => {
+	const names = ['country', 'Signups___India', 'Signups previous___India', 'Signups___Egypt']
+	const against = (name: string) => ({ against: { column_name: name } }) as any
+
+	// @feature charts.table-change-from
+	it('reads each pivot column against the compared measure under the same values', () => {
+		expect(againstColumnOf('Signups___India', against('Signups previous'), names)).toBe(
+			'Signups previous___India',
+		)
+		// Egypt has no previous column, so it shows its number alone
+		expect(againstColumnOf('Signups___Egypt', against('Signups previous'), names)).toBe(
+			undefined,
+		)
+	})
+
+	// @feature charts.table-change-from
+	it('takes a rendered column as it is named, and never a column against itself', () => {
+		expect(againstColumnOf('Signups___Egypt', against('Signups previous___India'), names)).toBe(
+			'Signups previous___India',
+		)
+		expect(againstColumnOf('Signups', against('Signups'), ['Signups'])).toBe(undefined)
+	})
+
+	// @feature charts.table-change-from
+	it('hides a compared column, and prints no change in a column that is hidden', () => {
+		const rule = (column: string, from: string) =>
+			({
+				mode: 'change_rules',
+				column: { column_name: column },
+				against: { column_name: from },
+			}) as FormattingMode
+		const columns = ['This week', 'Last week', 'Two weeks ago']
+		const rules = rulesByColumn(
+			[rule('This week', 'Last week'), rule('Last week', 'Two weeks ago')],
+			columns,
+		)
+		expect(changeColumns(rules, columns)).toEqual({ 'This week': 'Last week' })
 	})
 })
