@@ -549,13 +549,6 @@ const isInvalidColumn = computed(() => {
 				:modelValue="Boolean((format as change_rules).negativeIsBetter)"
 				@update:modelValue="(format as change_rules).negativeIsBetter = $event || undefined"
 			/>
-			<p class="text-xs text-ink-gray-5">
-				{{
-					__(
-						'The compared column is hidden from the table. An export still has both columns.',
-					)
-				}}
-			</p>
 		</div>
 
 		<!-- a bar needs nothing but its column -->
