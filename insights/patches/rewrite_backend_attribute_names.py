@@ -1,6 +1,7 @@
 import ast
 
 import frappe
+from frappe.query_builder.functions import Cast_
 
 from insights.insights.doctype.insights_data_source_v3.ibis.utils import (
     BACKEND_ATTRIBUTE_NAMES,
@@ -30,8 +31,13 @@ def execute():
     which an expression may no longer do. The owner is told.
     """
     for doctype, field in ((QUERY, "operations"), (CHART, "config")):
-        for doc in frappe.get_all(
-            doctype, filters={field: ("like", "%expression%")}, fields=["name", "title", "owner", field]
+        # The column is JSON, which PostgreSQL cannot match with LIKE until it is cast to text
+        table = frappe.qb.DocType(doctype)
+        for doc in (
+            frappe.qb.from_(table)
+            .select(table.name, table.title, table.owner, table[field])
+            .where(Cast_(table[field], "varchar").like("%expression%"))
+            .run(as_dict=True)
         ):
             content = frappe.parse_json(doc[field])
             before = frappe.as_json(content)
