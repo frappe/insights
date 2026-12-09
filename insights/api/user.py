@@ -253,6 +253,8 @@ def accept_invitation(key: str):
 
     invitation = frappe.get_doc("Insights User Invitation", invitation_name)
     account_was_created = invitation.accept()
+    # the mailed link is a GET, and Frappe rolls back a GET unless asked to commit
+    frappe.local.flags.commit = True
     invitation.reload()
 
     if invitation.status != "Accepted":

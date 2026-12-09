@@ -11,9 +11,11 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 import frappe
+from frappe.sessions import clear_sessions
 from frappe.tests import IntegrationTestCase
 
 from insights.api.user import accept_invitation
+from insights.tests.factories import create_user
 from insights.utils import get_app_url
 
 
@@ -78,6 +80,8 @@ class TestInvitationDoesNotAuthenticate(IntegrationTestCase):
         self.logged_in_as = []
         frappe.local.login_manager = frappe._dict(login_as=self.logged_in_as.append)
         self.addCleanup(self.drop_login_manager)
+        # set for the request accepting runs in; there is none here to reset it
+        self.addCleanup(frappe.local.flags.pop, "commit", None)
 
     def drop_login_manager(self):
         frappe.local.login_manager = None
@@ -128,3 +132,71 @@ class TestInvitationDoesNotAuthenticate(IntegrationTestCase):
     def test_an_unknown_key_is_refused(self):
         with self.assertRaises(frappe.ValidationError):
             accept_invitation(key="not-a-real-key")
+
+
+class TestInvitationLinkIsKept(IntegrationTestCase):
+    """The mailed link is a GET, and Frappe rolls back a GET request unless the
+    endpoint asks it to commit. Only a real request shows what is kept."""
+
+    def open_link(self, email):
+        """Invite `email`, open its link as a guest, and return the response."""
+        from frappe.tests.test_api import make_request
+        from frappe.utils import get_test_client
+
+        invitation = make_invitation(email)
+        # the request runs on its own connection, so it sees only what is committed
+        frappe.db.commit()  # nosemgrep
+        self.addCleanup(self.delete, "Insights User Invitation", invitation.name)
+
+        response = make_request(
+            target=get_test_client().get,
+            args=(f"/api/method/insights.api.user.accept_invitation?key={invitation._plain_key}",),
+            # an IP of its own, so no other run counts against the rate limit
+            kwargs={"environ_base": {"REMOTE_ADDR": frappe.generate_hash(length=12)}},
+        )
+        # start a new transaction, to read what the request committed
+        frappe.db.rollback()
+        self.assertEqual(response.status_code, 302, response.get_data(as_text=True))
+        return response, frappe.db.get_value("Insights User Invitation", invitation.name, "status")
+
+    def delete(self, doctype, name):
+        frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
+        frappe.db.commit()  # nosemgrep
+
+    def delete_user_of(self, email):
+        if user := frappe.db.get_value("User", {"email": email}):
+            # a new invitee was signed in
+            clear_sessions(user, force=True)
+            if frappe.db.table_exists("Activity Log"):  # not a framework DocType from Frappe v17
+                frappe.db.delete("Activity Log", {"user": user})
+            self.delete("User", user)
+        # deleting a user keeps its contact
+        for contact in frappe.get_all("Contact", filters={"email_id": email}, pluck="name"):
+            self.delete("Contact", contact)
+
+    # @feature settings.invite-users
+    def test_an_existing_account_keeps_the_access_its_link_grants(self):
+        email = "link-existing-account@example.com"
+        user = create_user(email)
+        frappe.db.commit()  # nosemgrep
+        self.addCleanup(self.delete_user_of, email)
+
+        response, status = self.open_link(email)
+
+        self.assertEqual(status, "Accepted")
+        self.assertIn("Insights User", frappe.get_roles(user.name))
+        self.assertTrue(response.location.startswith("/login"))
+
+    # @feature settings.invite-users
+    def test_a_new_invitee_keeps_the_account_its_link_creates(self):
+        email = "link-new-invitee@example.com"
+        # registered first, so the account goes even when an assertion fails
+        self.addCleanup(self.delete_user_of, email)
+
+        response, status = self.open_link(email)
+        user = frappe.db.get_value("User", {"email": email})
+        self.assertTrue(user)
+
+        self.assertEqual(status, "Accepted")
+        self.assertIn("Insights User", frappe.get_roles(user))
+        self.assertEqual(response.location, get_app_url())
