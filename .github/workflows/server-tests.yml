@@ -59,10 +59,13 @@ jobs:
       fail-fast: false
       matrix:
         # develop targets Frappe develop (v17), whose changes land there first; version-16 is
-        # what sites run today. Frappe develop moves without Insights, so a nightly run on an
-        # unchanged Insights still runs that leg.
+        # what sites run today. Frappe develop breaks on its own, so PRs run only version-16.
+        # Frappe develop also moves without Insights, so a nightly run on an unchanged
+        # Insights still runs that leg.
         include: >-
-          ${{ fromJSON(needs.changed.outputs.run == 'false'
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"frappe_branch": "version-16"}]'
+          || needs.changed.outputs.run == 'false'
           && '[{"frappe_branch": "develop"}]'
           || '[{"frappe_branch": "version-16"}, {"frappe_branch": "develop"}]') }}
     name: Server (Frappe ${{ matrix.frappe_branch }})
