@@ -3,15 +3,18 @@
 
 import pathlib
 from contextlib import contextmanager, suppress
+from typing import TYPE_CHECKING
 
 import chardet
 import frappe
-import pandas as pd
 from frappe.model.base_document import BaseDocument
 from frappe.website.page_renderers.template_page import TemplatePage
 
 from insights.compat import ServiceUnavailableError
 from insights.hooks import insights_path
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 def get_app_url(path: str = "") -> str:
@@ -201,6 +204,8 @@ def anonymize_data(df, columns_to_anonymize, prefix_by_column=None):
     Returns:
         pandas.DataFrame: The DataFrame with the anonymized data.
     """
+    import pandas as pd
+
     for column in columns_to_anonymize:
         codes = pd.factorize(df[column])[0] + 1
         prefix = prefix_by_column[column] if prefix_by_column else column
@@ -229,7 +234,7 @@ def quote_formula(value):
     return value
 
 
-def as_text(df: pd.DataFrame) -> pd.DataFrame:
+def as_text(df: "pd.DataFrame") -> "pd.DataFrame":
     """Return the frame with every cell safe to write to a sheet.
 
     Values only. A header is the alias the query's author chose, and rewriting
@@ -238,7 +243,9 @@ def as_text(df: pd.DataFrame) -> pd.DataFrame:
     return df.map(quote_formula)
 
 
-def xls_to_df(file_path: str) -> list[pd.DataFrame]:
+def xls_to_df(file_path: str) -> "list[pd.DataFrame]":
+    import pandas as pd
+
     file_extension = file_path.split(".")[-1].lower()
     if file_extension != "xlsx" or file_extension != "xls":
         frappe.throw(f"Unsupported file extension: {file_extension}")

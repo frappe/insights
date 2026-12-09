@@ -65,7 +65,7 @@ def get_security_update():
             }
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - the payload is the site's number format and
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - the payload is the site's number format and  # fmt: skip
 # currency, which a public dashboard already prints
 def get_site_info():
     """Settings of the site, not of whoever reads it. A guest opening a public

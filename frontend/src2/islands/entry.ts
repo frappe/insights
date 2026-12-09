@@ -4,6 +4,7 @@
 import { mountVueIsland } from '@framework/ui/island'
 import { frappeRequest, setConfig } from 'frappe-ui'
 import { APP_PATH } from '../app_path'
+import { dropShownRejection } from '../helpers'
 import { setRouter } from '../helpers/navigation'
 import session from '../session'
 import { configureIsland } from './configure'
@@ -16,6 +17,9 @@ declare global {
 }
 
 setConfig('resourceFetcher', frappeRequest)
+
+// a refusal the island already showed as a toast is not also an uncaught error
+window.addEventListener('unhandledrejection', dropShownRejection)
 
 // frappe-ui reads the CSRF token from `window`, but desk sets it on `frappe`.
 // Without this, the server rejects every write the island makes.

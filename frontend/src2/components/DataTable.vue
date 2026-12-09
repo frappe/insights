@@ -11,8 +11,12 @@ import {
 	applyRankRule,
 	applyRule,
 	applyTextRule,
+	barWidth,
 	cell_rules,
+	columnBaseline,
+	columnMax,
 	date_rules,
+	deviationOf,
 	FormatGroupArgs,
 	FormattingMode,
 	rank_rules,
@@ -22,6 +26,7 @@ import {
 import {
 	colorScaleDirection,
 	deepEnd,
+	deviationFill,
 	type ColorScaleDirection,
 	fillAt,
 	magnitudeScale,
@@ -258,8 +263,17 @@ function valuesOf(columnName: string): any[] {
 	return columnValues.value[columnName] ?? (props.rows || []).map((row) => row[columnName])
 }
 
+const isEmpty = (value: any) => value === null || value === undefined
+
+/**
+ * A missing number is a 0 only where the table prints it as one. Where it is
+ * left blank it is no value at all: no rule matches it and no range counts it.
+ */
+const emptyIsZero = computed(() => Boolean(props.replaceNullsWithZeros))
+
 function numbersOf(columnName: string): number[] {
 	return valuesOf(columnName)
+		.filter((value) => emptyIsZero.value || !isEmpty(value))
 		.map((value) => Number(value))
 		.filter((value) => !isNaN(value))
 }
@@ -349,6 +363,7 @@ function columnScaleFill(
 	val: any,
 	direction: ColorScaleDirection,
 ): CellFill | undefined {
+	if (isEmpty(val) && !emptyIsZero.value) return undefined
 	const numVal = Number(val)
 	if (isNaN(numVal)) return undefined
 
@@ -365,7 +380,7 @@ function columnScaleFill(
 }
 
 function normalizeCellValue(colName: string, val: any) {
-	if (isNumberColumn(colName) && (val === null || val === undefined)) {
+	if (isNumberColumn(colName) && isEmpty(val) && emptyIsZero.value) {
 		return 0
 	}
 	return val
@@ -384,9 +399,9 @@ function matchedRuleColor(colName: string, val: any, rules: FormattingMode[]): s
 		} else if (format.mode === 'date_rules') {
 			if (applyDateRule(value, format as date_rules)) return format.color
 		} else if (format.mode === 'rank_rules') {
-			const allColumnValues = valuesOf(colName).map((value) =>
-				normalizeCellValue(colName, value),
-			)
+			const allColumnValues = valuesOf(colName)
+				.map((value) => normalizeCellValue(colName, value))
+				.filter((value) => emptyIsZero.value || !isEmpty(value))
 			if (applyRankRule(value, format as rank_rules, allColumnValues)) return format.color
 		}
 	}
@@ -416,6 +431,122 @@ function getColorScaleFillFromRules(
 	return undefined
 }
 
+/** The first rule of a mode that names a column. A column reads one of each. */
+function ruleOf<M extends FormattingMode['mode']>(
+	colName: string,
+	mode: M,
+): Extract<FormattingMode, { mode: M }> | undefined {
+	return formattingRulesByColumn.value[colName]?.find((rule) => rule.mode === mode) as
+		| Extract<FormattingMode, { mode: M }>
+		| undefined
+}
+
+// Each column's normal and its largest value, read once per grid for the same
+// reason the ranges are. Every rendered column has its own, so each column of a
+// pivot is compared with itself and not with its neighbours.
+const columnNormals = computed(() => {
+	const normals: Record<string, number | undefined> = {}
+	for (const column of props.columns || []) {
+		const rule = ruleOf(column.name, 'deviation_rules')
+		if (rule) normals[column.name] = columnBaseline(valuesOf(column.name), rule.baseline)
+	}
+	return normals
+})
+
+const columnMaxima = computed(() => {
+	const maxima: Record<string, number | undefined> = {}
+	for (const column of props.columns || []) {
+		if (ruleOf(column.name, 'data_bars')) maxima[column.name] = columnMax(valuesOf(column.name))
+	}
+	return maxima
+})
+
+// The normal as the column prints it, once per column: a cell's hover reads it,
+// and formatting it walks the rows for a currency.
+const formattedNormals = computed(() => {
+	const formatted: Record<string, string> = {}
+	for (const [name, normal] of Object.entries(columnNormals.value)) {
+		formatted[name] = _formatNumber(normal, name)
+	}
+	return formatted
+})
+
+function cellDeviation(colName: string, val: any) {
+	const rule = ruleOf(colName, 'deviation_rules')
+	if (!rule) return undefined
+	const deviation = deviationOf(val, columnNormals.value[colName], rule)
+	return deviation ? { rule, deviation } : undefined
+}
+
+function deviationPaint(colName: string, val: any): CellFill | undefined {
+	// the chart-wide scale owns every number column, its blank bottom stop too
+	if (props.enableColorScale) return undefined
+	const deviation = cellDeviation(colName, val)?.deviation
+	if (!deviation?.strength) return undefined
+	return deviationFill(deviation.direction, deviation.strength, tokens.value)
+}
+
+/**
+ * Whether a cell's color is the deviation's to explain: a chart-wide scale, a
+ * matched highlight and, on a cell near normal, a column's color scale all
+ * paint before it or instead of it, and a hover about the median would then
+ * explain a color it did not choose.
+ */
+function deviationExplains(colName: string, val: any, strength: number): boolean {
+	if (props.enableColorScale) return false
+	const rules = formattingRulesByColumn.value[colName] || []
+	if (matchedRuleColor(colName, val, rules)) return false
+	return Boolean(strength) || !getColorScaleFillFromRules(colName, val, rules)
+}
+
+/** Why a cell is tinted, or why it is not, for a column compared with its normal. */
+function cellTitle(colName: string, val: any): string | undefined {
+	const found = cellDeviation(colName, val)
+	if (!found) return undefined
+	const { rule, deviation } = found
+	if (!deviationExplains(colName, val, deviation.strength)) return undefined
+	const normal = formattedNormals.value[colName]
+	const percent = `${Math.round(deviation.percent)}%`
+	const average = rule.baseline === 'average'
+
+	if (!deviation.strength) {
+		return average
+			? __("Close to this column's average ({0})", normal)
+			: __("Close to this column's median ({0})", normal)
+	}
+	if (deviation.direction === 'above') {
+		return average
+			? __("{0} above this column's average ({1})", percent, normal)
+			: __("{0} above this column's median ({1})", percent, normal)
+	}
+	return average
+		? __("{0} below this column's average ({1})", percent, normal)
+		: __("{0} below this column's median ({1})", percent, normal)
+}
+
+/**
+ * A bar in its own track, left of the number. The number is held at the width
+ * of the column's widest one, so every row's track is the same length, a bar
+ * is comparable from row to row, and no bar ever runs under a digit. A semantic
+ * surface rather than a chart stop: the bar sits on the theme's own ground.
+ */
+const barLabelWidths = computed(() => {
+	const widths: Record<string, number> = {}
+	for (const name of Object.keys(columnMaxima.value)) {
+		const lengths = valuesOf(name).map((value) => _formatNumber(value, name).length)
+		widths[name] = Math.max(0, ...lengths)
+	}
+	return widths
+})
+
+function cellBar(colName: string, val: any): { width: number; labelWidth: string } | undefined {
+	if (!ruleOf(colName, 'data_bars') || isEmpty(val)) return undefined
+	return {
+		width: barWidth(val, columnMaxima.value[colName]) ?? 0,
+		labelWidth: `${barLabelWidths.value[colName] ?? 0}ch`,
+	}
+}
+
 type CellPaint = Partial<CellFill> & { borderColor?: string }
 
 /**
@@ -442,6 +573,9 @@ function getCellPaint(colName: string, val: any): CellPaint {
 
 	const ruleColor = matchedRuleColor(colName, val, rules)
 	if (ruleColor) return paint(statusFill(ruleColor, tokens.value))
+
+	const deviation = deviationPaint(colName, val)
+	if (deviation) return paint(deviation)
 
 	const scale = getColorScaleFillFromRules(colName, val, rules)
 	if (scale) return paint(scale)
@@ -633,12 +767,35 @@ function toggleNewColumn() {
 								...getColumnWidthStyle(col.name),
 								...getCellPaint(col.name, row[col.name]),
 							}"
+							:title="cellTitle(col.name, row[col.name])"
 							height="30px"
 							@click="
 								isNumberColumn(col.name) && props.onDrilldown?.(col, row, $event)
 							"
 						>
-							<template v-if="isNumberColumn(col.name)">
+							<div
+								v-if="cellBar(col.name, row[col.name])"
+								class="flex items-center gap-2"
+							>
+								<span class="h-4 min-w-8 flex-1">
+									<span
+										class="block h-full rounded-r-[2px]"
+										:style="{
+											width: `${cellBar(col.name, row[col.name])!.width}%`,
+											backgroundColor: 'var(--surface-blue-3)',
+										}"
+									></span>
+								</span>
+								<span
+									class="shrink-0"
+									:style="{
+										minWidth: cellBar(col.name, row[col.name])!.labelWidth,
+									}"
+								>
+									{{ _formatNumber(row[col.name], col.name, row) }}
+								</span>
+							</div>
+							<template v-else-if="isNumberColumn(col.name)">
 								{{ _formatNumber(row[col.name], col.name, row) }}
 							</template>
 							<!-- the whole value is the control, so a link needs no column

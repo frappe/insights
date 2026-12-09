@@ -151,11 +151,8 @@ class TestPublicLinkPublisher(InsightsIntegrationTestCase):
         frappe.db.set_value(DT.DASHBOARD, self.dashboard, "owner", PUBLISHER)
         frappe.db.set_single_value("Insights Settings", "enable_permissions", 0)
 
-        with (
-            patch(
-                "insights.insights.doctype.insights_table_v3.insights_table_v3.is_site_db", return_value=False
-            ),
-            patch("insights.insights.doctype.insights_team.insights_team.is_site_db", return_value=False),
+        with patch(
+            "insights.insights.doctype.insights_table_v3.insights_table_v3.is_site_db", return_value=False
         ):
             self.run_patch_without_the_column()
 

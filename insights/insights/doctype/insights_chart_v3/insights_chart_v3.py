@@ -652,8 +652,12 @@ class InsightsChartv3(Document):
         """
         from insights.permissions import PRIVATE
 
-        new_chart = frappe.copy_doc(self)
-        new_chart.title = f"{self.title} (Copy)"
+        # `self` is built from the request body (`insights.api.run_doc_method`),
+        # so the copy is made from the stored row. `no_copy` drops `kept_for_desk`
+        stored = frappe.get_doc(self.doctype, self.name)
+        new_chart = frappe.copy_doc(stored, ignore_no_copy=False)
+        new_chart.title = f"{stored.title} (Copy)"
+        new_chart.old_name = None
         new_chart.visibility = PRIVATE
         new_chart.set("visible_to_roles", [])
         new_chart.insert()

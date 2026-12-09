@@ -85,8 +85,44 @@ export type rank_rules = {
 	value: number | undefined
 }
 
+/** What a column's normal is: the median by default, which one outlier cannot move. */
+export type DeviationBaseline = 'median' | 'average'
+
+/**
+ * Tints a cell that sits clearly above or below its own column's normal, and
+ * leaves the cells near it plain. Each threshold is a percent of the baseline.
+ */
+export type deviation_rules = {
+	mode: 'deviation_rules'
+	column: Column
+	baseline?: DeviationBaseline
+	/** How far from the baseline, in percent, a light tint starts. Defaults to 10. */
+	threshold?: number
+	/** How far from the baseline, in percent, the tint deepens. Defaults to 25. */
+	strongThreshold?: number
+}
+
+/** A bar behind each number, scaled to the column's largest value. */
+export type data_bars = {
+	mode: 'data_bars'
+	column: Column
+}
+
+/**
+ * What the dialog's Format Type picks. Highlight cells covers the value, rank,
+ * text and date rules a column's type allows; each of the others is one mode.
+ */
+export type FormatType = 'cell_rules' | 'color_scale' | 'deviation_rules' | 'data_bars'
+
 // rule and color scale based coloring of cell
-export type FormattingMode = color_scale | cell_rules | text_rules | date_rules | rank_rules
+export type FormattingMode =
+	| color_scale
+	| cell_rules
+	| text_rules
+	| date_rules
+	| rank_rules
+	| deviation_rules
+	| data_bars
 
 /**
  * ibis pivots to `{measure}___{value1}___{value2}`, so the measure is the first
@@ -165,6 +201,82 @@ export function useNumber(num: any) {
 		return null
 	}
 	return result
+}
+
+/**
+ * The numbers a column holds. An empty cell holds none: it does not count
+ * towards a baseline or a maximum, even where the table prints it as 0.
+ */
+function presentNumbers(values: any[]): number[] {
+	return values
+		.filter((value) => value !== null && value !== undefined && value !== '')
+		.map(useNumber)
+		.filter((value): value is number => value !== null)
+}
+
+export function columnBaseline(
+	values: any[],
+	baseline: DeviationBaseline = 'median',
+): number | undefined {
+	const numbers = presentNumbers(values).sort((a, b) => a - b)
+	if (!numbers.length) return undefined
+	if (baseline === 'average') {
+		return numbers.reduce((sum, value) => sum + value, 0) / numbers.length
+	}
+	const middle = Math.floor(numbers.length / 2)
+	return numbers.length % 2 ? numbers[middle] : (numbers[middle - 1] + numbers[middle]) / 2
+}
+
+export type Deviation = {
+	direction: 'above' | 'below'
+	/** 0 is near the baseline and stays plain, 1 is a light tint, 2 a deep one. */
+	strength: 0 | 1 | 2
+	/** How far from the baseline, as a percent of it. */
+	percent: number
+}
+
+export const DEFAULT_DEVIATION_THRESHOLDS = [10, 25] as const
+
+/**
+ * How far a value sits from its column's baseline. Nothing for an empty cell, or
+ * for a baseline of 0, which no distance can be a percent of.
+ */
+export function deviationOf(
+	value: any,
+	baseline: number | undefined,
+	rule: Pick<deviation_rules, 'threshold' | 'strongThreshold'>,
+): Deviation | undefined {
+	const number = presentNumbers([value])[0]
+	if (number === undefined || baseline === undefined || baseline === 0) return undefined
+
+	const [defaultLight, defaultStrong] = DEFAULT_DEVIATION_THRESHOLDS
+	const thresholds = [rule.threshold ?? defaultLight, rule.strongThreshold ?? defaultStrong]
+	const [light, strong] = thresholds.map((t) => Math.max(0, t)).sort((a, b) => a - b)
+
+	// Rounded so a value exactly on a threshold lands on it, not a float's width short.
+	const percent = Math.round((Math.abs(number - baseline) / Math.abs(baseline)) * 1e6) / 1e4
+	return {
+		direction: number >= baseline ? 'above' : 'below',
+		// a value on the baseline is normal, whatever the thresholds say
+		strength: percent === 0 ? 0 : percent >= strong ? 2 : percent >= light ? 1 : 0,
+		percent,
+	}
+}
+
+/** The largest number in a column, which a full bar stands for. */
+export function columnMax(values: any[]): number | undefined {
+	const numbers = presentNumbers(values)
+	return numbers.length ? Math.max(...numbers) : undefined
+}
+
+/**
+ * A bar's length, as a percent of the cell. An empty cell, a value of 0 or less,
+ * and a column with nothing above 0 draw no bar.
+ */
+export function barWidth(value: any, max: number | undefined): number | undefined {
+	const number = presentNumbers([value])[0]
+	if (number === undefined || max === undefined || max <= 0 || number <= 0) return undefined
+	return Math.min(100, (number / max) * 100)
 }
 
 export function applyRule(value: any, rule: cell_rules): boolean {
@@ -247,15 +359,13 @@ export function applyDateRule(value: any, rule: date_rules): boolean {
 				dateVal.getFullYear() === today.getFullYear()
 			)
 		case 'is_last_month':
-			const lastMonth = new Date(today)
-			lastMonth.setMonth(today.getMonth() - 1)
+			const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1)
 			return (
 				dateVal.getMonth() === lastMonth.getMonth() &&
 				dateVal.getFullYear() === lastMonth.getFullYear()
 			)
 		case 'is_next_month':
-			const nextMonth = new Date(today)
-			nextMonth.setMonth(today.getMonth() + 1)
+			const nextMonth = new Date(today.getFullYear(), today.getMonth() + 1, 1)
 			return (
 				dateVal.getMonth() === nextMonth.getMonth() &&
 				dateVal.getFullYear() === nextMonth.getFullYear()
@@ -292,18 +402,20 @@ export function applyRankRule(value: any, rule: rank_rules, allValues: number[])
 
 	const n = rule.value || 0
 	const average = numericValues.reduce((sum, val) => sum + val, 0) / numericValues.length
+	// The "How many" box takes any number, so a count keeps to 0..length rows.
+	const length = numericValues.length
+	const rows = (count: number) => Math.max(0, Math.min(length, Math.floor(count)))
+	const percentRows = rows(Math.ceil((n / 100) * length))
 	// todo: use custom expression
 	switch (rule.operator) {
 		case 'top_n':
-			return numericValues.slice(0, n).includes(numVal)
+			return numericValues.slice(0, rows(n)).includes(numVal)
 		case 'bottom_n':
-			return numericValues.slice(-n).includes(numVal)
+			return numericValues.slice(length - rows(n)).includes(numVal)
 		case 'top_percent':
-			const topCount = Math.ceil((n / 100) * numericValues.length)
-			return numericValues.slice(0, topCount).includes(numVal)
+			return numericValues.slice(0, percentRows).includes(numVal)
 		case 'bottom_percent':
-			const bottomCount = Math.ceil((n / 100) * numericValues.length)
-			return numericValues.slice(-bottomCount).includes(numVal)
+			return numericValues.slice(length - percentRows).includes(numVal)
 		case 'above_average':
 			return numVal > average
 		case 'below_average':

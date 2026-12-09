@@ -189,6 +189,9 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | charts.table-pin-column | A user pins a column so it stays visible while scrolling. |
 | charts.table-totals | A user adds a totals row or a totals column. |
 | charts.table-color-scale | A user colors cells by magnitude. |
+| charts.table-deviation-formatting | A user tints the cells of a Table column that sit clearly above or below the column's median or average, leaves the rest plain, and a reader sees why on hover. |
+| charts.table-data-bars | A user draws a bar beside each number of a Table column, scaled to the column's largest value. |
+| charts.table-blank-empty-cells | A user leaves a Table chart's missing numbers blank instead of printing them as 0. |
 | charts.table-conditional-formatting | A user adds a formatting rule to a Table chart and it reaches the column, or every pivoted column, it names. |
 | charts.table-header-sort | A user sorts a Table chart by clicking a column header, and the sort is saved to the chart. A reader who may read its rows sorts their own view without changing the chart. |
 | charts.table-record-link | A Table cell that names a desk document opens its form; every other cell stays a value. |
@@ -268,6 +271,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | dashboard.item-layout-ids | Save gives an item with no grid cell, part of one or one the grid cannot read its type's size at the left, below the others; a Number chart gets one card's width. An item whose cell id an earlier item holds gets a new id. |
 | dashboard.reset-layout | A user discards unsaved layout changes. |
 | dashboard.rename | A user renames a dashboard. |
+| dashboard.duplicate | A user who may edit the workbook duplicates a dashboard in it; the copy shows the same charts, filters and layout. |
 | dashboard.refresh | A reader reloads a dashboard's chart data, with or without the cache. |
 | dashboard.card-follows-edits | A card re-renders after its chart's config or its query was edited while the dashboard was closed. |
 | dashboard.export-png | A user downloads a dashboard as a PNG. |
@@ -309,6 +313,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | workbook.home-recent | The workbook list puts the workbook modified last first. |
 | workbook.open-in-desk | An admin opens a workbook in Desk. A chart goes to desk through Show in Desk. |
 | workbook.read-only-shield | A viewer sees the workbook marked read-only. |
+| workbook.refused-action | An action on a query, chart or dashboard that the server refuses shows the reason as one toast, and the console reports no uncaught error. |
 
 ## standard
 
@@ -344,6 +349,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | shared.missing-link | A link to a chart that cannot be read says so instead of loading forever. |
 | shared.currency-for-guest | A visitor sees amounts in the site's currency symbol. |
 | shared.read-once | Several cards showing one chart under the same filters ask the server once. |
+| shared.guest-rate-limit | A visitor's reads are rate limited by IP. A signed-in reader gets ten times the limit, counted per user where Frappe can. The server's image browser is not counted. |
 
 ## desk
 
@@ -543,6 +549,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 
 | Slug | Feature |
 |---|---|
+| tooling.request-imports | Opening another Frappe app leaves Insights' analytics libraries unloaded until they are needed. |
 | tooling.workbook-skill-verify | The workbook skill's verify step reads a chart config the way the app does, so an agent authoring over the API is told what it got wrong. |
 | tooling.feature-coverage | The coverage table is generated from the `@feature` directives on the tests, and CI fails when a test has none or names a slug the feature list does not. |
 | tooling.e2e-seeding | An e2e test gets a seeded workbook, chart and viewer over REST before the browser opens. |
