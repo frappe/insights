@@ -1215,7 +1215,8 @@ class TestExecuteIbisQuery(InsightsIntegrationTestCase):
             self.assert_runs_as_ibis_does(db.sql(MARIADB_TYPED_ROWS))
 
 
-# a group with nulls and ties, one of only nulls, and one of a single row
+# a group with nulls and ties, one of only nulls, and one of a single row.
+# Text keeps MIN and MAX, and a framed window its own frame
 WINDOW_MIN_MAX_ROWS = """
 SELECT 'A' AS team, 3 AS amount, CAST('2026-03-01' AS DATE) AS day, 'pear' AS label
 UNION ALL SELECT 'A', 1, CAST('2026-01-01' AS DATE), 'apple'
@@ -1235,6 +1236,7 @@ WINDOW_MIN_MAX_CASES = {
         "max_label": "pear",
         "max_amount_below_3": 1,
         "min_amount_by_day": 1,
+        "running_max_amount": {1, 3},
     },
     "B": dict.fromkeys(
         (
@@ -1246,6 +1248,7 @@ WINDOW_MIN_MAX_CASES = {
             "max_label",
             "max_amount_below_3",
             "min_amount_by_day",
+            "running_max_amount",
         )
     ),
     "C": {
@@ -1257,6 +1260,7 @@ WINDOW_MIN_MAX_CASES = {
         "max_label": "fig",
         "max_amount_below_3": None,
         "min_amount_by_day": 7,
+        "running_max_amount": 7,
     },
 }
 
@@ -1275,14 +1279,21 @@ class TestIbisWindowMinMax(InsightsIntegrationTestCase):
                 },
                 max_amount_below_3=functions.max(table.amount, where=table.amount < 3, group_by=table.team),
                 min_amount_by_day=functions.min(table.amount, group_by=table.team, order_by=table.day),
+                running_max_amount=table.amount.max().over(
+                    ibis.window(group_by=table.team, order_by=table.day, rows=(None, 0))
+                ),
             )
 
-            # MariaDB takes time in the square of the partition size for a window MIN or MAX
-            self.assertNotRegex(ibis.to_sql(query), r"(MIN|MAX)\(")
+            # MariaDB takes time in the square of the partition size for a window
+            # MIN or MAX: each whole-group one on a number or a date is a FIRST_VALUE
+            self.assertEqual(ibis.to_sql(query).count("FIRST_VALUE("), 6)
             result = query.execute()
 
         for team, expected in WINDOW_MIN_MAX_CASES.items():
             rows = result[result.team == team]
             for column, value in expected.items():
                 with self.subTest(team=team, column=column):
-                    self.assertEqual({None if pd.isna(v) else v for v in rows[column]}, {value})
+                    self.assertEqual(
+                        {None if pd.isna(v) else v for v in rows[column]},
+                        value if isinstance(value, set) else {value},
+                    )

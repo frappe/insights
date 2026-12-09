@@ -25,8 +25,15 @@ class InsightsMySQLCompiler(MySQLCompiler):
         # MariaDB 11.8 takes time in the square of the partition size for a
         # window MIN or MAX, and linear time for FIRST_VALUE: with one 5,000-row
         # partition, 11.8 s against 1.5 s. Over the whole partition, the first
-        # value in the column's order is its minimum or maximum once nulls sort last
-        if isinstance(func, sge.Min | sge.Max) and op.start is None and op.end is None:
+        # value in the column's order is its minimum or maximum once nulls sort
+        # last. Not for text: ORDER BY sorts an ENUM by position and a long TEXT
+        # by its first max_sort_length bytes, where MIN and MAX compare the value
+        if (
+            isinstance(func, sge.Min | sge.Max)
+            and op.start is None
+            and op.end is None
+            and (op.dtype.is_numeric() or op.dtype.is_temporal())
+        ):
             value = func.this
             descending = isinstance(func, sge.Max)
             func = self.f.first_value(value.copy())
@@ -88,7 +95,9 @@ def get_mariadb_connection(data_source):
             )
         else:
             db = ibis.mysql.connect(host=data_source.host, port=data_source.port, **connect_args)
-    db.compiler = InsightsMySQLCompiler()
+    # MySQL computes a whole-partition MIN or MAX once per partition
+    if "MariaDB" in db.con.get_server_info():
+        db.compiler = InsightsMySQLCompiler()
     return db
 
 

@@ -54,7 +54,7 @@ def sitedb_connect_kwargs():
 
     def record(**kwargs):
         captured.update(kwargs)
-        return Mock()
+        return Mock(**{"con.get_server_info.return_value": "11.8.9-MariaDB"})
 
     with (
         patch.dict(frappe.local.conf, {"db_socket": None}),
