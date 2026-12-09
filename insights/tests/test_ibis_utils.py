@@ -32,6 +32,7 @@ from insights.insights.doctype.insights_data_source_v3.connectors.postgresql imp
     InsightsPostgresBackend,
     get_postgres_connection,
 )
+from insights.insights.doctype.insights_data_source_v3.ibis import functions
 from insights.insights.doctype.insights_data_source_v3.ibis.functions import (
     date_diff,
     percentage_change,
@@ -1212,3 +1213,76 @@ class TestExecuteIbisQuery(InsightsIntegrationTestCase):
         with db_connections():
             db = frappe.get_doc("Insights Data Source v3", "Site DB")._get_ibis_backend()
             self.assert_runs_as_ibis_does(db.sql(MARIADB_TYPED_ROWS))
+
+
+# a group with nulls and ties, one of only nulls, and one of a single row
+WINDOW_MIN_MAX_ROWS = """
+SELECT 'A' AS team, 3 AS amount, CAST('2026-03-01' AS DATE) AS day, 'pear' AS label
+UNION ALL SELECT 'A', 1, CAST('2026-01-01' AS DATE), 'apple'
+UNION ALL SELECT 'A', NULL, NULL, NULL
+UNION ALL SELECT 'A', 1, CAST('2026-01-01' AS DATE), 'apple'
+UNION ALL SELECT 'B', NULL, NULL, NULL
+UNION ALL SELECT 'B', NULL, NULL, NULL
+UNION ALL SELECT 'C', 7, CAST('2026-02-01' AS DATE), 'fig'
+"""
+WINDOW_MIN_MAX_CASES = {
+    "A": {
+        "min_amount": 1,
+        "max_amount": 3,
+        "min_day": pd.Timestamp("2026-01-01"),
+        "max_day": pd.Timestamp("2026-03-01"),
+        "min_label": "apple",
+        "max_label": "pear",
+        "max_amount_below_3": 1,
+        "min_amount_by_day": 1,
+    },
+    "B": dict.fromkeys(
+        (
+            "min_amount",
+            "max_amount",
+            "min_day",
+            "max_day",
+            "min_label",
+            "max_label",
+            "max_amount_below_3",
+            "min_amount_by_day",
+        )
+    ),
+    "C": {
+        "min_amount": 7,
+        "max_amount": 7,
+        "min_day": pd.Timestamp("2026-02-01"),
+        "max_day": pd.Timestamp("2026-02-01"),
+        "min_label": "fig",
+        "max_label": "fig",
+        "max_amount_below_3": None,
+        "min_amount_by_day": 7,
+    },
+}
+
+
+class TestIbisWindowMinMax(InsightsIntegrationTestCase):
+    # @feature query.expression-window-min-max
+    def test_a_grouped_min_or_max_gives_each_row_its_group_value_skipping_nulls_on_mariadb(self):
+        with db_connections():
+            db = frappe.get_doc("Insights Data Source v3", "Site DB")._get_ibis_backend()
+            table = db.sql(WINDOW_MIN_MAX_ROWS)
+            query = table.mutate(
+                **{
+                    f"{aggregate.__name__}_{column}": aggregate(table[column], group_by=table.team)
+                    for aggregate in (functions.min, functions.max)
+                    for column in ("amount", "day", "label")
+                },
+                max_amount_below_3=functions.max(table.amount, where=table.amount < 3, group_by=table.team),
+                min_amount_by_day=functions.min(table.amount, group_by=table.team, order_by=table.day),
+            )
+
+            # MariaDB takes time in the square of the partition size for a window MIN or MAX
+            self.assertNotRegex(ibis.to_sql(query), r"(MIN|MAX)\(")
+            result = query.execute()
+
+        for team, expected in WINDOW_MIN_MAX_CASES.items():
+            rows = result[result.team == team]
+            for column, value in expected.items():
+                with self.subTest(team=team, column=column):
+                    self.assertEqual({None if pd.isna(v) else v for v in rows[column]}, {value})

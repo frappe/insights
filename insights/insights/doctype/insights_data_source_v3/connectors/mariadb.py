@@ -10,12 +10,35 @@ import MySQLdb
 import MySQLdb.cursors
 import pandas as pd
 import pyarrow as pa
+import sqlglot.expressions as sge
 from ibis.backends.mysql import Backend as MySQLBackend
 from ibis.backends.mysql.converter import MySQLPandasData
+from ibis.backends.sql.compilers.mysql import MySQLCompiler
 from ibis.expr.schema import Schema
 from ibis.expr.types import Table
 
 from .ssl import ca_certificate_file
+
+
+class InsightsMySQLCompiler(MySQLCompiler):
+    def visit_WindowFunction(self, op, *, how, func, start, end, group_by, order_by):
+        # MariaDB 11.8 takes time in the square of the partition size for a
+        # window MIN or MAX, and linear time for FIRST_VALUE: with one 5,000-row
+        # partition, 11.8 s against 1.5 s. Over the whole partition, the first
+        # value in the column's order is its minimum or maximum once nulls sort last
+        if isinstance(func, sge.Min | sge.Max) and op.start is None and op.end is None:
+            value = func.this
+            descending = isinstance(func, sge.Max)
+            func = self.f.first_value(value.copy())
+            # the IS NULL key puts nulls last; each key states MariaDB's own null
+            # order, so sqlglot adds no emulation of its own
+            order_by = (
+                sge.Ordered(this=value.copy().is_(sge.null()), desc=False, nulls_first=True),
+                sge.Ordered(this=value.copy(), desc=descending, nulls_first=not descending),
+            )
+        return super().visit_WindowFunction(
+            op, how=how, func=func, start=start, end=end, group_by=group_by, order_by=order_by
+        )
 
 
 def suppress_ibis_utc_warning(func):
@@ -60,10 +83,13 @@ def get_mariadb_connection(data_source):
         }
         if data_source.get("unix_socket"):
             # ibis turns host "localhost" into 127.0.0.1, which forces TCP past the socket
-            return ibis.mysql.from_connection(
+            db = ibis.mysql.from_connection(
                 MySQLdb.connect(unix_socket=data_source.unix_socket, autocommit=True, **connect_args)
             )
-        return ibis.mysql.connect(host=data_source.host, port=data_source.port, **connect_args)
+        else:
+            db = ibis.mysql.connect(host=data_source.host, port=data_source.port, **connect_args)
+    db.compiler = InsightsMySQLCompiler()
+    return db
 
 
 def read_pyarrow_batches(db: MySQLBackend, query: Table, chunk_size: int) -> pa.RecordBatchReader:
