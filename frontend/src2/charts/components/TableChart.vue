@@ -98,7 +98,7 @@ function onDrilldown(column: QueryResultColumn, row: QueryResultRow) {
 				:number-format="props.numberFormat"
 				:number-formats="props.numberFormats"
 				:cell-link="props.cellLink"
-				:replace-nulls-with-zeros="true"
+				:replace-nulls-with-zeros="!props.blankEmptyCells"
 				:current-page="props.page?.current"
 				:page-size="props.page?.size"
 			>

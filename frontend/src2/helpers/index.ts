@@ -299,7 +299,8 @@ function numberFormatPlaces(format?: string) {
 export function guessPrecision(number: number) {
 	if (!number || isNaN(number)) return 0
 	// eg. 1.0 precision = 1, 1.00 precision = 2
-	const str = number.toString()
+	// Fifteen digits drop binary noise, such as 0.279 * 100 = 27.900000000000002.
+	const str = Number(number.toPrecision(15)).toString()
 	const decimalIndex = str.indexOf('.')
 	if (decimalIndex === -1) return 0
 	return Math.min(str.length - decimalIndex - 1, 2)
