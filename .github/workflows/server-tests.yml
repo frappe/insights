@@ -30,6 +30,7 @@ jobs:
   changed:
     # A scheduled run on a develop that has not moved since the last green one
     # would repeat the version-16 leg. One API call here is cheaper than the bench.
+    # While the develop leg is red no run is green, so version-16 repeats then.
     name: New commits
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
@@ -115,8 +116,9 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.cache/uv
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
+          key: ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
           restore-keys: |
+            ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-
             ${{ runner.os }}-pip-
             ${{ runner.os }}-
 
