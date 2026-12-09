@@ -232,6 +232,8 @@ default_log_clearing_doctypes = {
 # -------
 
 before_tests = "insights.tests.utils.before_tests"
+# the fixtures name users by their email; a test about other IDs asks for one (frappe#47933)
+email_as_user_id_in_tests = True
 
 # Overriding Methods
 # ------------------------------

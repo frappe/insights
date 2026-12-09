@@ -304,6 +304,7 @@ class InsightsDashboardv3(Document):
         d.can_share = can_share(self)
         if d.can_share:
             d.people_with_access = self.get_people_with_access()
+            d.owner_name = frappe.utils.get_fullname(self.owner)
         d.has_workbook_access = frappe.has_permission("Insights Workbook", ptype="read", doc=self.workbook)
         # the stored items keep the key, not a value: the builder saves them back
         d.user_defaults = {
@@ -685,14 +686,12 @@ class InsightsDashboardv3(Document):
         it, only the client's user picker stopped a share to a portal user, who
         could then download the owner's rows.
         """
-        from insights.permissions import validate_shareable_users
+        from insights.permissions import user_ids_of, validate_shareable_users
 
         if not frappe.has_permission("Insights Dashboard v3", ptype="share", doc=self.name):
             frappe.throw("You do not have permission to share this dashboard")
 
         data = frappe.parse_json(data)
-        people_with_access = data.get("people_with_access") or []
-
         existing_shares = frappe.get_all(
             "DocShare",
             filters={
@@ -702,10 +701,18 @@ class InsightsDashboardv3(Document):
             },
             fields=["name", "user"],
         )
+        user_ids = user_ids_of(
+            data.get("people_with_access") or [], holders={share.user for share in existing_shares}
+        )
+
         # the dialog sends back every existing share, so check only new users.
         # Otherwise an old share, made before this check or to a user who has
         # since left Insights, would block every later save
-        validate_shareable_users(set(people_with_access) - {share.user for share in existing_shares})
+        shared_users = {share.user for share in existing_shares}
+        validate_shareable_users(
+            {email: user for email, user in user_ids.items() if user not in shared_users}
+        )
+        people_with_access = [user for user in user_ids.values() if user]
 
         # remove all existing shares that are not in the new list
         for share in existing_shares:

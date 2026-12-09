@@ -16,6 +16,7 @@ from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 impor
 )
 from insights.insights.query_utils import source_tables
 from insights.permissions import can_write, dashboard_readers, same_rows_for_every_reader
+from insights.utils import full_names
 
 DASHBOARD = "Insights Dashboard v3"
 DASHBOARD_CHART = "Insights Dashboard Chart v3"
@@ -171,7 +172,9 @@ def _enrich_dashboards(dashboards):
     readers = dashboard_readers(names)
     same_rows = same_rows_for_every_reader(names, readers)
     current = current_previews(list(same_rows))
+    owner_names = full_names({dashboard.owner for dashboard in dashboards})
     for dashboard in dashboards:
+        dashboard["owner_name"] = owner_names.get(dashboard.owner) or dashboard.owner
         app = apps.get(dashboard.workbook)
         dashboard["shipped_by"] = app and standard.app_title(app)
         dashboard["shipped_by_logo"] = app and standard.app_logo_url(app)

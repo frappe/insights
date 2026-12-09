@@ -101,6 +101,14 @@ def deep_convert_dict_to_dict(d):
     return d
 
 
+def full_names(users) -> dict[str, str]:
+    """The full name of each of `users`, in one query. A user without one is named by their ID."""
+    if not users:
+        return {}
+    rows = frappe.get_all("User", filters={"name": ("in", list(users))}, fields=["name", "full_name"])
+    return {row.name: row.full_name or row.name for row in rows}
+
+
 def refuse_delete_while_linked(doc, taken: tuple[str, ...]) -> None:
     """Refuse a delete frappe's link check will refuse, before `on_trash` changes anything.
 

@@ -69,6 +69,29 @@ def create_user(
     return frappe.get_doc(DT.USER, email)
 
 
+def create_user_whose_id_is_not_their_email(email, roles=None):
+    """Return the ID of a new user whose ID is not their email, as every new user's is
+    from Frappe v17 (frappe#47933). Earlier Frappe names a user by their email, so the
+    user is renamed and the email put back, which v17 also allows."""
+    user = frappe.get_doc(
+        {"doctype": DT.USER, "email": email, "first_name": "Random", "send_welcome_email": 0}
+    )
+    # v17 gives test users email IDs when the app sets email_as_user_id_in_tests
+    user.flags.random_id = True
+    user.insert(ignore_permissions=True)
+    if roles:
+        user.add_roles(*roles)
+    if user.name != email:
+        return user.name
+
+    user_id = f"{frappe.generate_hash(length=10)}@id.example.com"
+    frappe.rename_doc(DT.USER, user.name, user_id, force=True)
+    # before v17 User.validate sets email to the ID, so put it back past validate.
+    # The next save of the user sets it to the ID again.
+    frappe.db.set_value(DT.USER, user_id, "email", email, update_modified=False)
+    return user_id
+
+
 def create_test_user(email=USER_1, role="Insights User"):
     return create_user(
         email,

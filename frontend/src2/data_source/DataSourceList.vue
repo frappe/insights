@@ -125,13 +125,12 @@ const listOptions = ref({
 			key: 'owner',
 			getLabel(props: any) {
 				const data_source = props.row as DataSourceListItem
-				const user = userStore.getUser(data_source.owner)
-				return user?.full_name || data_source.owner
+				return data_source.owner_name
 			},
 			prefix: (props: any) => {
 				const data_source = props.row as DataSourceListItem
 				const imageUrl = userStore.getUser(data_source.owner)?.user_image
-				return <Avatar size="md" label={data_source.owner} image={imageUrl} />
+				return <Avatar size="md" label={data_source.owner_name} image={imageUrl} />
 			},
 		},
 		{ label: __('Created'), key: 'created_from_now' },

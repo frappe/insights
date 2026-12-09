@@ -34,8 +34,10 @@ export type InsightsAlert = {
 	created_from_now: string
 	modified_from_now: string
 	owner: string
+	owner_name: string
 	// who the alert runs as: whoever last enabled it
 	permission_user: string
+	permission_user_name?: string
 	name: string
 }
 
@@ -89,6 +91,7 @@ const EMPTY_ALERT: InsightsAlert = {
 	created_from_now: '',
 	modified_from_now: '',
 	owner: '',
+	owner_name: '',
 	permission_user: '',
 }
 
