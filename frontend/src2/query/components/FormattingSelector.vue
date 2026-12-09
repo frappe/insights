@@ -47,6 +47,9 @@ function applyFormatting() {
 	emit('select', group)
 }
 
+// A change rule with nothing to compare with changes nothing in the table.
+const isComplete = computed(() => current.mode !== 'change_rules' || !!current.against?.column_name)
+
 const hasChanged = computed(() => {
 	if (!props.initialRule) return true
 	return JSON.stringify(props.initialRule) !== JSON.stringify(current)
@@ -86,7 +89,7 @@ const hasChanged = computed(() => {
 			<Button
 				label="Apply"
 				variant="solid"
-				:disabled="!hasChanged"
+				:disabled="!hasChanged || !isComplete"
 				@click="applyFormatting"
 			/>
 		</div>

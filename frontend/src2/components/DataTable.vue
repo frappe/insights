@@ -250,7 +250,7 @@ const scales = computed(() => ({
 	descending: magnitudeScale(tokens.value, 'descending'),
 }))
 
-const formattingRulesByColumn = computed(() =>
+const routedRules = computed(() =>
 	rulesByColumn(
 		props.formatGroup?.formats,
 		(props.columns || []).map((col) => col.name),
@@ -262,7 +262,7 @@ const formattingRulesByColumn = computed(() =>
 // rows keep it, which is what the change and a drilldown read.
 const againstColumns = computed(() =>
 	changeColumns(
-		formattingRulesByColumn.value,
+		routedRules.value,
 		(props.columns || []).map((col) => col.name),
 	),
 )
@@ -270,6 +270,15 @@ const againstColumns = computed(() =>
 const visibleColumns = computed(() => {
 	const hidden = new Set(Object.values(againstColumns.value))
 	return (props.columns || []).filter((col) => !hidden.has(col.name))
+})
+
+// The rules of the columns the grid shows. A hidden column's values would still
+// stretch a color scale shared across columns, and nothing paints its cells.
+const formattingRulesByColumn = computed(() => {
+	const hidden = new Set(Object.values(againstColumns.value))
+	return Object.fromEntries(
+		Object.entries(routedRules.value).filter(([name]) => !hidden.has(name)),
+	)
 })
 
 // Every column's values, read once per grid: a scale and a rank rule both ask
@@ -708,7 +717,7 @@ const numberFormats = useTableNumberFormats(() => ({
 	numberFormats: props.numberFormats,
 	columnFormats: props.columnFormats,
 	rows: props.rows,
-	numberColumns: (props.columns || []).map((col) => col.name).filter(isNumberColumn),
+	numberColumns: visibleColumns.value.map((col) => col.name).filter(isNumberColumn),
 }))
 
 function _formatNumber(value: any, columnName?: string, row?: QueryResultRow) {

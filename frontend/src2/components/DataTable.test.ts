@@ -374,6 +374,42 @@ describe('a column printed with its change from another', () => {
 		expect(changeOf(html, '3,390')).not.toMatch(/%/)
 	})
 
+	// @feature charts.table-change-from charts.table-color-scale
+	it("leaves the compared column's numbers out of a color scale shared across columns", async () => {
+		const scale = { mode: 'color_scale', column: { column_name: 'India' } }
+		const cellOf = (html: string, value: string) =>
+			html.match(
+				new RegExp(`<td[^>]*>\\s*<div[^>]*>\\s*<span[^>]*>\\s*${value}\\s*<`),
+			)?.[0] ?? html.match(new RegExp(`<td[^>]*>\\s*${value}\\s*<`))?.[0]
+		const shown = await grid({
+			columns: [
+				{ name: 'week', type: 'String' },
+				{ name: 'Signups___India', type: 'Integer' },
+			],
+			rows: [
+				{ week: 'W1', Signups___India: 100 },
+				{ week: 'W2', Signups___India: 200 },
+			],
+			formatGroup: { formats: [scale] },
+		})
+		const hidden = await grid({
+			columns: [
+				{ name: 'week', type: 'String' },
+				{ name: 'Signups___India', type: 'Integer' },
+				{ name: 'Signups previous___India', type: 'Integer' },
+			],
+			rows: [
+				{ week: 'W1', Signups___India: 100, 'Signups previous___India': 1000 },
+				{ week: 'W2', Signups___India: 200, 'Signups previous___India': 2000 },
+			],
+			formatGroup: { formats: [scale, ...formats] },
+		})
+
+		const style = (html: string) => cellOf(html, '200')?.match(/style="([^"]*)"/)?.[1]
+		expect(style(shown)).toContain('background-color')
+		expect(style(hidden)).toBe(style(shown))
+	})
+
 	// @feature charts.table-change-from
 	it('reads each pivot column against the compared measure under the same value', async () => {
 		const html = await grid({
