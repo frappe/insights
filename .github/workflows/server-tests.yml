@@ -208,3 +208,56 @@ jobs:
       - name: Show Pilot logs on failure
         if: failure()
         run: cat "$RUNNER_TEMP/pilot.log" || true
+
+  report-failure:
+    name: Report failure
+    needs: tests
+    # `failure()` alone also counts a failed `changed` job, with no tests to report.
+    if: ${{ failure() && needs.tests.result == 'failure' && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # A scheduled run has no reviewer, and the develop leg runs on no PR.
+      # Without this a red nightly goes unnoticed.
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create server-tests-nightly \
+            --repo "$GITHUB_REPOSITORY" \
+            --description "Nightly server tests" \
+            --color d73a4a \
+            --force
+
+          failures=$(gh run view "$GITHUB_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json jobs \
+            --jq '.jobs[]
+              | select(.conclusion == "failure" and (.name | startswith("Server")))
+              | "- **\(.name)** failed at `\([.steps[] | select(.conclusion == "failure") | .name][0] // "unknown step")`."')
+
+          body=$(printf '%s\n\nRun: %s' "$failures" "$RUN_URL")
+
+          existing=$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --label server-tests-nightly \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number')
+
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body "$body"
+          else
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Nightly server tests are failing" \
+              --label server-tests-nightly \
+              --body "$body"
+          fi
