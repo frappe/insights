@@ -613,7 +613,12 @@ function changeOf(
 	}
 	const text = formatCardDelta(delta)
 	if (!text) return undefined
-	const label = props.columnLabel?.(againstName) ?? againstName
+	// A pivot column's name is measure___value1___value2; the title reads it as
+	// the headers above the cell do, "Signups previous (CRM)".
+	const [measure, ...values] = againstName.split('___')
+	const label = values.length
+		? `${measure} (${values.join(', ')})`
+		: props.columnLabel?.(againstName) ?? againstName
 	return {
 		direction: deltaDirection(delta),
 		toneClass: TONE_CLASSES[deltaTone(delta)],
@@ -639,6 +644,12 @@ const totalChanges = computed(() => {
 	const changes: Record<string, CellChange | undefined> = {}
 	if (!totals) return changes
 	for (const [name, against] of Object.entries(againstColumns.value)) {
+		// A row with only one of the two numbers adds to one total and not the
+		// other, so the totals no longer measure the same rows: no change then.
+		const unpaired = (props.rows ?? []).some(
+			(row) => (presentNumber(row[name]) === null) !== (presentNumber(row[against]) === null),
+		)
+		if (unpaired) continue
 		changes[name] = changeOf(name, totals[name], totals[against])
 	}
 	return changes
@@ -907,6 +918,9 @@ function toggleNewColumn() {
 									v-if="changeWidths[col.name]"
 									:change="rowChanges[idx][col.name]"
 									:width="changeWidths[col.name]"
+									:filled="
+										!!getCellPaint(col.name, row[col.name]).backgroundColor
+									"
 								/>
 							</div>
 							<div
@@ -919,6 +933,9 @@ function toggleNewColumn() {
 								<TableChange
 									:change="rowChanges[idx][col.name]"
 									:width="changeWidths[col.name]"
+									:filled="
+										!!getCellPaint(col.name, row[col.name]).backgroundColor
+									"
 								/>
 							</div>
 							<template v-else-if="isNumberColumn(col.name)">

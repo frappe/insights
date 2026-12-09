@@ -340,6 +340,41 @@ describe('a column printed with its change from another', () => {
 	})
 
 	// @feature charts.table-change-from
+	it('prints a change on a tinted cell in the ink the tint picked, with its arrow', async () => {
+		const html = await grid({
+			columns,
+			rows,
+			formatGroup: {
+				formats: [
+					...formats,
+					{ mode: 'deviation_rules', column: { column_name: 'Signups' } },
+				],
+			},
+		})
+
+		const fall = changeOf(html, '2,890')!
+		expect(fall).not.toContain('text-ink-red-7')
+		expect(fall).toContain('lucide-arrow-down-left')
+		expect(html).toContain('background-color')
+	})
+
+	// @feature charts.table-change-from charts.table-totals
+	it('prints no change on a total when a row has only one of the two numbers', async () => {
+		const html = await grid({
+			columns,
+			rows: [...rows, { country: 'Peru', Signups: 90, 'Signups previous': null, Trials: 1 }],
+			formatGroup: { formats },
+			showColumnTotals: true,
+			replaceNullsWithZeros: false,
+		})
+
+		// 3,390 against 3,546 would count Peru's 90 against nothing
+		expect(html).toMatch(/>\s*3,390\s*</)
+		expect(changeOf(html, '3,390')).not.toContain('lucide-arrow')
+		expect(changeOf(html, '3,390')).not.toMatch(/%/)
+	})
+
+	// @feature charts.table-change-from
 	it('reads each pivot column against the compared measure under the same value', async () => {
 		const html = await grid({
 			columns: [
@@ -364,5 +399,6 @@ describe('a column printed with its change from another', () => {
 		expect(html).not.toContain('data-column-name="Signups previous___India"')
 		expect(changeOf(html, '200')).toMatch(/>\s*100\.0%\s*</)
 		expect(changeOf(html, '50')).toMatch(/>\s*50\.0%\s*</)
+		expect(changeOf(html, '200')).toContain('title="Signups previous (India): 100"')
 	})
 })

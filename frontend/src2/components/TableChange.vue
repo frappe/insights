@@ -13,13 +13,17 @@ export type CellChange = {
 
 // Every cell of a column holds the same width for its change, whether it has
 // one or not, so the numbers line up above each other and the changes do too.
-defineProps<{ change?: CellChange; width: string }>()
+//
+// A filled cell has picked the ink that reads on its fill, and a green or red
+// over a fill it was not picked for can vanish (dark green on a light tint in
+// the dark theme). There the change takes the cell's ink and keeps its arrow.
+defineProps<{ change?: CellChange; width: string; filled?: boolean }>()
 </script>
 
 <template>
 	<span
 		class="inline-flex shrink-0 items-center justify-end gap-0.5 whitespace-nowrap"
-		:class="change?.toneClass"
+		:class="filled ? '' : change?.toneClass"
 		:style="{ minWidth: width }"
 		:title="change?.title"
 	>
