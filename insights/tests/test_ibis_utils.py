@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 import ibis
@@ -28,6 +28,10 @@ from insights.insights.doctype.insights_chart_v3.chart_query import (
 from insights.insights.doctype.insights_data_source_v3.connectors.bigquery import get_bigquery_connection
 from insights.insights.doctype.insights_data_source_v3.connectors.clickhouse import get_clickhouse_connection
 from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import connect_duckdb
+from insights.insights.doctype.insights_data_source_v3.connectors.mariadb import (
+    InsightsMySQLCompiler,
+    get_mariadb_connection,
+)
 from insights.insights.doctype.insights_data_source_v3.connectors.postgresql import (
     InsightsPostgresBackend,
     get_postgres_connection,
@@ -1297,3 +1301,11 @@ class TestIbisWindowMinMax(InsightsIntegrationTestCase):
                         {None if pd.isna(v) else v for v in rows[column]},
                         value if isinstance(value, set) else {value},
                     )
+
+    # @feature query.expression-window-min-max
+    def test_only_a_mariadb_server_has_its_window_min_and_max_rewritten(self):
+        for server, rewrites in (("11.8.9-MariaDB", True), ("8.0.36", False)):
+            backend = Mock(**{"con.get_server_info.return_value": server})
+            with self.subTest(server=server), patch("ibis.mysql.connect", return_value=backend):
+                db = get_mariadb_connection(FakeDataSource())
+                self.assertEqual(isinstance(db.compiler, InsightsMySQLCompiler), rewrites)
