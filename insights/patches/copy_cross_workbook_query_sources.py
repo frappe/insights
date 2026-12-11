@@ -1,10 +1,9 @@
 import frappe
-from frappe.query_builder.functions import Cast_
 
 from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import LINK_COLUMN
 from insights.insights.query_utils import referenced_queries, sync_query_references
 from insights.upgrade import add_item
-from insights.utils import deep_convert_dict_to_dict
+from insights.utils import deep_convert_dict_to_dict, json_like
 
 QUERY = "Insights Query v3"
 WORKBOOK = "Insights Workbook"
@@ -91,15 +90,12 @@ def repoint_filter_links(copies: dict):
 
 
 def queries_naming_sources(*columns):
-    """The `columns` of every query whose operations name a source query.
-
-    The operations are JSON, which PostgreSQL cannot match with LIKE until it is cast to text.
-    """
+    """The `columns` of every query whose operations name a source query."""
     table = frappe.qb.DocType(QUERY)
     return (
         frappe.qb.from_(table)
         .select(*(table[column] for column in columns))
-        .where(Cast_(table.operations, "varchar").like("%query_name%"))
+        .where(json_like(table.operations, "%query_name%"))
     )
 
 
