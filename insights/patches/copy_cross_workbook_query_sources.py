@@ -1,4 +1,5 @@
 import frappe
+from frappe.query_builder.functions import Cast_
 
 from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import LINK_COLUMN
 from insights.insights.query_utils import referenced_queries, sync_query_references
@@ -33,14 +34,7 @@ def execute():
     # Copy and rewrite from the operations as they were before the patch. A
     # query the loop has already rewritten names a copy. Copying from it again
     # would key the next copy by that copy, not by the original a filter links.
-    stored = dict(
-        frappe.get_all(
-            QUERY,
-            filters={"operations": ("like", "%query_name%")},
-            fields=["name", "operations"],
-            as_list=True,
-        )
-    )
+    stored = dict(queries_naming_sources("name", "operations").run())
 
     by_reader = {}
     for reader, workbook, source in foreign_sources(workbook_of):
@@ -96,6 +90,19 @@ def repoint_filter_links(copies: dict):
             )
 
 
+def queries_naming_sources(*columns):
+    """The `columns` of every query whose operations name a source query.
+
+    The operations are JSON, which PostgreSQL cannot match with LIKE until it is cast to text.
+    """
+    table = frappe.qb.DocType(QUERY)
+    return (
+        frappe.qb.from_(table)
+        .select(*(table[column] for column in columns))
+        .where(Cast_(table.operations, "varchar").like("%query_name%"))
+    )
+
+
 def foreign_sources(workbook_of: dict | None = None) -> list[tuple[str, str, str]]:
     """Every (query, its workbook, source query) whose source is in another workbook.
 
@@ -106,11 +113,7 @@ def foreign_sources(workbook_of: dict | None = None) -> list[tuple[str, str, str
 
     return [
         (reader.name, reader.workbook, source)
-        for reader in frappe.get_all(
-            QUERY,
-            filters={"operations": ("like", "%query_name%")},
-            fields=["name", "workbook", "operations"],
-        )
+        for reader in queries_naming_sources("name", "workbook", "operations").run(as_dict=True)
         for source in sorted(referenced_queries(reader.operations))
         if source in workbook_of and workbook_of[source] != reader.workbook
     ]
