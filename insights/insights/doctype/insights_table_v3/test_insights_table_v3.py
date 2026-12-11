@@ -3,7 +3,7 @@
 
 import frappe
 import ibis
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 
 from insights.insights.doctype.insights_table_v3 import insights_table_v3 as table_module
 from insights.insights.doctype.insights_table_v3.insights_table_v3 import (
@@ -13,11 +13,11 @@ from insights.insights.doctype.insights_table_v3.insights_table_v3 import (
 from insights.tests.factories import create_user, delete_users
 
 
-class TestInsightsTablev3(FrappeTestCase):
+class TestInsightsTablev3(IntegrationTestCase):
     pass
 
 
-class TestUserPermissionColumns(FrappeTestCase):
+class TestUserPermissionColumns(IntegrationTestCase):
     """Covers the column-level (permlevel) permission filtering in apply_user_permissions."""
 
     # @feature permissions.site-user-permissions

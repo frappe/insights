@@ -55,6 +55,8 @@ export type TableChartProps = {
 	showColumnTotals?: boolean
 	showRowTotals?: boolean
 	enableColorScale?: boolean
+	/** Print a missing number as nothing rather than as 0. */
+	blankEmptyCells?: boolean
 	formatGroup?: FormatGroupArgs
 	stickyColumns?: string[]
 	columnWidths?: Record<string, number>
@@ -97,6 +99,7 @@ export function adaptTableChart(input: ChartAdapterInput): ChartFiller | undefin
 	if (config.show_column_totals) props.showColumnTotals = true
 	if (config.show_row_totals) props.showRowTotals = true
 	if (config.enable_color_scale) props.enableColorScale = true
+	if (config.blank_empty_cells) props.blankEmptyCells = true
 	if (config.conditional_formatting) props.formatGroup = config.conditional_formatting
 	if (config.sticky_columns?.length) props.stickyColumns = config.sticky_columns
 	if (config.column_widths) props.columnWidths = config.column_widths

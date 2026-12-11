@@ -164,7 +164,7 @@ doc_events = {
         "validate": "insights.permissions.validate_member_share",
     },
     # child tables of workbook members
-    ("Insights Dashboard Chart v3", "Has Role", "Insights Query Variable"): {
+    ("Insights Dashboard Chart v3", "Has Role", "Insights Query Variable", "Insights Alert Query"): {
         "validate": "insights.permissions.refuse_member_row_alone",
         "on_trash": "insights.permissions.refuse_member_row_alone",
     },
@@ -232,6 +232,8 @@ default_log_clearing_doctypes = {
 # -------
 
 before_tests = "insights.tests.utils.before_tests"
+# the fixtures name users by their email; a test about other IDs asks for one (frappe#47933)
+email_as_user_id_in_tests = True
 
 # Overriding Methods
 # ------------------------------

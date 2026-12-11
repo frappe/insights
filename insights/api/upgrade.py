@@ -65,16 +65,19 @@ def strings_in(data: dict) -> set[str]:
 
 
 def names_of_users(values: set[str]) -> dict[str, dict]:
-    """The full and first name of each of `values` that is a user."""
+    """The email, full and first name of each of `values` that is a user."""
     users = (
         frappe.get_all(
-            "User", filters={"name": ("in", list(values))}, fields=["name", "full_name", "first_name"]
+            "User",
+            filters={"name": ("in", list(values))},
+            fields=["name", "email", "full_name", "first_name"],
         )
         if values
         else []
     )
     return {
         user.name: {
+            "email": user.email,
             "full_name": user.full_name or user.name,
             "first_name": user.first_name or user.full_name or user.name,
         }

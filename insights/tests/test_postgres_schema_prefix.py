@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import frappe
 import pandas as pd
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 
 from insights.insights.doctype.insights_data_source_v3.connectors.frappe_db import (
     get_frappedb_table_links,
@@ -86,7 +86,7 @@ def make_data_source(schema=None):
     )
 
 
-class TestPostgresSchemaPrefix(FrappeTestCase):
+class TestPostgresSchemaPrefix(IntegrationTestCase):
     # @feature data-source.postgres-schema
     def test_single_schema_tables_are_not_qualified(self):
         backend = FakeBackend({"public": ["tabUser", "customers"]})
@@ -167,7 +167,7 @@ class TestPostgresSchemaPrefix(FrappeTestCase):
         self.assertEqual(multi.format_table_name("tabUser"), "public.tabUser")
 
 
-class TestSchemaQualifiedDoctypeMapping(FrappeTestCase):
+class TestSchemaQualifiedDoctypeMapping(IntegrationTestCase):
     # @feature data-source.postgres-schema
     def test_strip_schema_prefix(self):
         self.assertEqual(strip_schema_prefix("public.tabUser"), "tabUser")
@@ -208,7 +208,7 @@ CUSTOM_FIELDS = [
 ]
 
 
-class TestFrappeDbTableLinks(FrappeTestCase):
+class TestFrappeDbTableLinks(IntegrationTestCase):
     """Links have to name their tables exactly as `Insights Table v3` stores them."""
 
     def get_links(self, data_source):

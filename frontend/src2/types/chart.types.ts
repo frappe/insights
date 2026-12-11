@@ -322,6 +322,8 @@ export type TableChartConfig = NumberFormatConfig & {
 	/** What `number_format.shorten` says now. Read as the chart's default. */
 	compact_numbers?: boolean
 	enable_color_scale?: boolean
+	/** Leave a missing number blank. Unset, it prints as 0, as every table did before. */
+	blank_empty_cells?: boolean
 	sticky_columns?: string[]
 	column_widths?: Record<string, number>
 	text_wrap?: Record<string, boolean>

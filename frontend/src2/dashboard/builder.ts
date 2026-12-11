@@ -8,10 +8,12 @@
 import { computed, provide, reactive, watch } from 'vue'
 import { safeJSONParse, waitUntil } from '../helpers'
 import { __ } from '../translation'
+import { duplicateWorkbookItem } from '../workbook/workbook_items'
 import type { BreakpointKey, Layout, WorkbookChart } from '../types/workbook.types'
 import useDashboard from './dashboard'
 import { BASE_BREAKPOINT } from './grid_placement'
 import {
+	type DashboardAction,
 	cellRulesFor,
 	type DashboardInBuilder,
 	type DashboardViewItem,
@@ -111,25 +113,33 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 			arranging: computed(() =>
 				dashboard.editing ? dashboard.arranging : BASE_BREAKPOINT.key,
 			),
-			menuOptions: computed(() =>
+			menuOptions: computed((): DashboardAction[] =>
 				dashboard.editing
 					? [
 							{
 								label: __('Compact Layout'),
 								icon: dashboard.doc.vertical_compact_layout
-									? 'check-square'
-									: 'square',
+									? 'lucide-check-square'
+									: 'lucide-square',
 								onClick: () =>
 									(dashboard.doc.vertical_compact_layout =
 										!dashboard.doc.vertical_compact_layout),
 							},
 							{
 								label: __('Reset Layout'),
-								icon: 'refresh-ccw',
+								icon: 'lucide-refresh-ccw',
 								onClick: dashboard.discardEditing,
 							},
 					  ]
-					: [],
+					: dashboard.doc.read_only
+					  ? []
+					  : [
+								{
+									label: __('Duplicate Dashboard'),
+									icon: 'lucide-copy-plus',
+									onClick: () => duplicateWorkbookItem(dashboard, 'dashboard'),
+								},
+					    ],
 			),
 			moveItems: (key: BreakpointKey, layouts: Layout[], before: Layout[]) =>
 				dashboard.moveItems(key, layouts, before, dashboard.doc.vertical_compact_layout),

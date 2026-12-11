@@ -110,6 +110,25 @@ export function fillAt(scale: (CellFill | undefined)[], percentile: number): Cel
 }
 
 /**
+ * The fill for a cell away from its column's normal: the diverging ramp's first
+ * and second stop either side of its neutral middle, which itself is never
+ * painted, so a cell near normal stays bare. Above takes the cool end and below
+ * the warm one, the other way round from a heatmap, because a table of rates
+ * reads a drop as the thing to look at.
+ */
+export function deviationFill(
+	direction: 'above' | 'below',
+	strength: 1 | 2,
+	tokens: ChartTokens,
+): CellFill | undefined {
+	const ramp = tokens.diverging
+	const middle = Math.floor(ramp.length / 2)
+	const backgroundColor = ramp[direction === 'above' ? middle - strength : middle + strength]
+	if (!backgroundColor || ramp.length < 5) return undefined
+	return { backgroundColor, color: inkOn(backgroundColor, tokens) }
+}
+
+/**
  * Which categorical slot each rule color is. That ramp pairs every hue family
  * as a dark member and a light partner. A cell is a ground rather than a mark,
  * so a rule takes the light one — red 10, green 4, amber 8. All three land

@@ -23,7 +23,6 @@ const echartsEntries = [
 const tiptapDeps = [
 	'@tiptap/core',
 	'@tiptap/vue-3',
-	'@tiptap/starter-kit',
 	'@tiptap/suggestion',
 	'@tiptap/markdown',
 	'@tiptap/extensions',
