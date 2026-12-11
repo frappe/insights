@@ -20,7 +20,7 @@ on:
     - cron: "0 0 * * *"
 
 concurrency:
-  group: server-${{ github.event_name }}-${{ github.event.number }}
+  group: server-${{ github.event_name }}-${{ github.event.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -29,7 +29,8 @@ permissions:
 jobs:
   changed:
     # A scheduled run on a develop that has not moved since the last green one
-    # would repeat that run. One API call here is cheaper than the bench.
+    # would repeat the version-16 leg. One API call here is cheaper than the bench.
+    # While the develop leg is red no run is green, so version-16 repeats then.
     name: New commits
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
@@ -51,22 +52,33 @@ jobs:
     needs: changed
     # `!cancelled()` so the tests run when `changed` is skipped, as it is off schedule.
     if: >-
-      !cancelled() && needs.changed.outputs.run != 'false' &&
+      !cancelled() &&
       !(github.event_name == 'pull_request' && github.event.pull_request.draft)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-    name: Server
+      matrix:
+        # develop targets Frappe develop (v17), whose changes land there first; version-16 is
+        # what sites run today. Frappe develop breaks on its own, so PRs run only version-16.
+        # Frappe develop also moves without Insights, so a nightly run on an unchanged
+        # Insights still runs that leg.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"frappe_branch": "version-16"}]'
+          || needs.changed.outputs.run == 'false'
+          && '[{"frappe_branch": "develop"}]'
+          || '[{"frappe_branch": "version-16"}, {"frappe_branch": "develop"}]') }}
+    name: Server (Frappe ${{ matrix.frappe_branch }})
     env:
-      BENCH_PATH: /home/runner/frappe-bench
+      BENCH_PATH: /home/runner/pilot/benches/frappe-bench
       SITE_NAME: test_site
       DB_ROOT_PASSWORD: root
       ADMIN_PASSWORD: admin
-      FRAPPE_BRANCH: version-16
+      FRAPPE_BRANCH: ${{ matrix.frappe_branch }}
 
     services:
       mariadb:
-        # Frappe version-16 runs its own CI on 11.8, and a uuid `name` needs 10.7 or later
+        # Frappe version-16 and develop run their own CI on 11.8, and a uuid `name` needs 10.7 or later
         image: mariadb:11.8
         env:
           MYSQL_ROOT_PASSWORD: root
@@ -101,12 +113,15 @@ jobs:
           node-version: 24
           check-latest: true
 
-      - name: Cache pip
+      - name: Cache pip and uv
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+          key: ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
           restore-keys: |
+            ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-
             ${{ runner.os }}-pip-
             ${{ runner.os }}-
 
@@ -122,55 +137,65 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-yarn-
 
-      - name: Install system dependencies
+      - name: Setup Pilot
         run: |
-          sudo apt -qq update
-          sudo apt -qq install -y redis-server
+          curl -fsSL https://raw.githubusercontent.com/frappe/pilot/develop/install.sh | sh -s -- --ci
+          export PATH="$HOME/pilot/bin:$HOME/.local/bin:$PATH"
+          printf '%s\n' "$HOME/pilot/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
+          pilot new frappe-bench --frappe-branch "$FRAPPE_BRANCH"
+          pilot -b frappe-bench set-bench-config admin_allow_site_to_pilot_communication false
+          pilot -b frappe-bench set-bench-config mariadb_existing true
+          pilot -b frappe-bench set-bench-config mariadb_host 127.0.0.1
+          pilot -b frappe-bench set-bench-config mariadb_port 3306
+          pilot -b frappe-bench set-bench-config mariadb_admin_user root
+          pilot -b frappe-bench set-bench-config mariadb_password "$DB_ROOT_PASSWORD"
+          pilot -b frappe-bench init --skip-frontend
+          # The external MariaDB service has no utf8mb4 defaults; Frappe needs them.
+          printf '[client]\nskip-ssl\n' > ~/.my.cnf
+          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL character_set_server = 'utf8mb4'"
+          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
 
-      - name: Setup
-        run: |
-          pip install frappe-bench
-          bench init \
-            --frappe-branch "$FRAPPE_BRANCH" \
-            --skip-assets \
-            --python "$(which python)" \
-            "$BENCH_PATH"
-          mysql --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL character_set_server = 'utf8mb4'"
-          mysql --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
-
-      - name: Install
+      - name: Install Insights
         working-directory: ${{ env.BENCH_PATH }}
         run: |
-          bench get-app insights $GITHUB_WORKSPACE --skip-assets
-          bench setup requirements --dev
-          bench config set-common-config -c server_script_enabled 1
-          bench new-site --db-root-password "$DB_ROOT_PASSWORD" --admin-password "$ADMIN_PASSWORD" "$SITE_NAME"
-          bench --site "$SITE_NAME" install-app insights
-          # yarn caches every frappe-ui commit as 1.0.2, so Frappe would reuse Insights' pin
-          yarn cache clean frappe-ui
-          bench build
+          uv pip install --python env/bin/python -e "apps/frappe[test]"
+          pilot get-app "$GITHUB_WORKSPACE" --branch "$GITHUB_SHA" --skip-assets
+          uv pip install --python env/bin/python -e "apps/insights[test]"
         env:
           CI: "Yes"
 
-      - name: Start Bench Services
+      - name: Build Islands
         working-directory: ${{ env.BENCH_PATH }}
         run: |
-          sed -i '/^watch:/d' Procfile
-          sed -i '/^schedule:/d' Procfile
-          sed -i '/^socketio:/d' Procfile
-          bench start &> bench_start.log &
+          # Server tests check the island entries in assets.json without needing the full SPA build.
+          yarn --cwd apps/insights/frontend install --frozen-lockfile
+          yarn --cwd apps/insights/frontend build:islands
+
+      - name: Start Pilot
+        run: |
+          pilot -b frappe-bench start > "$RUNNER_TEMP/pilot.log" 2>&1 &
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:7000/api/v1/health
+
+      - name: Create Test Site
+        working-directory: ${{ env.BENCH_PATH }}
+        run: |
+          pilot frappe set-config -g -p server_script_enabled 1
+          pilot new-site "$SITE_NAME" --admin-password "$ADMIN_PASSWORD" --apps frappe insights --skip-assets
 
       - name: Run Tests
         working-directory: ${{ env.BENCH_PATH }}
         run: |
-          bench --site "$SITE_NAME" set-config allow_tests 1 --parse
+          pilot frappe --site "$SITE_NAME" set-config allow_tests 1 --parse
           env/bin/python apps/insights/.github/helpers/run_backend_tests.py --site "$SITE_NAME"
         env:
           TYPE: server
 
       # In this job, not a job of its own: each job takes a runner from the frappe
       # org's shared pool, and waits in its queue.
+      # One leg, so coverage compares like with like across commits.
       - name: Upload coverage data
+        if: matrix.frappe_branch == 'version-16'
         uses: codecov/codecov-action@v6
         with:
           name: Server
@@ -179,3 +204,60 @@ jobs:
           fail_ci_if_error: true
           verbose: true
           flags: server
+
+      - name: Show Pilot logs on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/pilot.log" || true
+
+  report-failure:
+    name: Report failure
+    needs: tests
+    # `failure()` alone also counts a failed `changed` job, with no tests to report.
+    if: ${{ failure() && needs.tests.result == 'failure' && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # A scheduled run has no reviewer, and the develop leg runs on no PR.
+      # Without this a red nightly goes unnoticed.
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create server-tests-nightly \
+            --repo "$GITHUB_REPOSITORY" \
+            --description "Nightly server tests" \
+            --color d73a4a \
+            --force
+
+          failures=$(gh run view "$GITHUB_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json jobs \
+            --jq '.jobs[]
+              | select(.conclusion == "failure" and (.name | startswith("Server")))
+              | "- **\(.name)** failed at `\([.steps[] | select(.conclusion == "failure") | .name][0] // "unknown step")`."')
+
+          body=$(printf '%s\n\nRun: %s' "$failures" "$RUN_URL")
+
+          existing=$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --label server-tests-nightly \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number')
+
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body "$body"
+          else
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Nightly server tests are failing" \
+              --label server-tests-nightly \
+              --body "$body"
+          fi

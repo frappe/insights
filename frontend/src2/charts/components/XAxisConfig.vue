@@ -7,7 +7,7 @@ import DimensionPicker from './DimensionPicker.vue'
 const props = defineProps<{ dimensions: DimensionOption[] }>()
 const x_axis = defineModel<AxisChartConfig['x_axis']>({
 	required: true,
-	default: () => ({}),
+	default: () => ({}) as AxisChartConfig['x_axis'],
 })
 
 // The slot and its dimension are seeded on load, by `ensureConfigSlots`. Seeding

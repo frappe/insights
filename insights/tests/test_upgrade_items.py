@@ -160,8 +160,8 @@ class TestUpgradeItems(InsightsIntegrationTestCase):
         add_item("P3", "A workbook is shared.", data={"workbook": "Sales", "users": [ALICE, "Nobody"]})
         data = {"chart": f"{PREFIX} Chart", "publisher": ALICE, "publisher_disabled": True}
         people = {
-            ALICE: {"full_name": "Alice Moss", "first_name": "Alice"},
-            BOB: {"full_name": "Bob Lane", "first_name": "Bob"},
+            ALICE: {"email": ALICE, "full_name": "Alice Moss", "first_name": "Alice"},
+            BOB: {"email": BOB, "full_name": "Bob Lane", "first_name": "Bob"},
         }
 
         self.assertEqual(

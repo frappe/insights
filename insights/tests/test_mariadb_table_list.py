@@ -13,7 +13,7 @@ removed in #1179 once ibis started quoting identifiers of its own accord.
 from unittest.mock import patch
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 
 from insights.insights.doctype.insights_data_source_v3.insights_data_source_v3 import (
     InsightsDataSourcev3,
@@ -47,7 +47,7 @@ def make_data_source(database_name):
     )
 
 
-class TestMariaDBTableList(FrappeTestCase):
+class TestMariaDBTableList(IntegrationTestCase):
     # @feature data-source.table-list
     def test_dotted_database_name_lists_tables(self):
         backend = FakeBackend(["tabUser", "customers"])

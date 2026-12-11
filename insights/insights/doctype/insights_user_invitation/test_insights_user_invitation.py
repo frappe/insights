@@ -14,8 +14,8 @@ import frappe
 from frappe.sessions import clear_sessions
 from frappe.tests import IntegrationTestCase
 
-from insights.api.user import accept_invitation
-from insights.tests.factories import create_user
+from insights.api.user import accept_invitation, invite_users
+from insights.tests.factories import create_user, create_user_whose_id_is_not_their_email
 from insights.utils import get_app_url
 
 
@@ -74,6 +74,43 @@ class TestInvitationKeyIsStoredHashed(IntegrationTestCase):
         self.assertEqual(roles, [])
 
 
+class TestStandardUsersAreNotInvited(IntegrationTestCase):
+    """A standard user's account can't take an invitation, and its address is
+    taken, so accepting could neither use nor create an account."""
+
+    def setUp(self):
+        self.admin_email = frappe.db.get_value("User", "Administrator", "email")
+
+    # @feature settings.invite-users
+    def test_an_invitation_to_a_standard_users_email_is_refused(self):
+        with self.assertRaises(frappe.ValidationError):
+            make_invitation(self.admin_email)
+
+    # @feature settings.invite-users
+    def test_a_batch_with_a_standard_users_email_mails_no_one(self):
+        """Each invitation mails its key on insert, so the refusal comes first."""
+        with patch.object(frappe, "sendmail") as sendmail, self.assertRaises(frappe.ValidationError):
+            invite_users(f"batch-invitee@example.com, {self.admin_email}")
+        sendmail.assert_not_called()
+
+    # @feature settings.invite-users
+    def test_an_address_a_real_user_shares_with_administrator_is_invited(self):
+        """Before frappe#47933 two users can hold one email, Administrator among them."""
+        if frappe.get_meta("User").get_field("email").unique:
+            self.skipTest("User.email is unique from Frappe v17")
+        frappe.db.set_value(
+            "User", "Administrator", "email", "boss-invitee@example.com", update_modified=False
+        )
+        self.addCleanup(
+            frappe.db.set_value, "User", "Administrator", "email", self.admin_email, update_modified=False
+        )
+        create_user("boss-invitee@example.com")
+
+        make_invitation("boss-invitee@example.com")
+
+        self.assertTrue(frappe.db.exists("Insights User Invitation", {"email": "boss-invitee@example.com"}))
+
+
 class TestInvitationDoesNotAuthenticate(IntegrationTestCase):
     def setUp(self):
         # there is no login manager outside a request, so record the call instead
@@ -95,38 +132,61 @@ class TestInvitationDoesNotAuthenticate(IntegrationTestCase):
 
     # @feature settings.invite-users
     def test_an_existing_account_is_not_signed_in(self):
-        """The invitation still applies; the sign-in is left to the account holder."""
-        email = "existing-account@example.com"
-        if not frappe.db.exists("User", email):
-            frappe.get_doc(doctype="User", email=email, first_name="Existing", send_welcome_email=0).insert(
-                ignore_permissions=True
+        """The invitation still applies; the sign-in is left to the account holder.
+        It finds the account by its email, since from Frappe v17 the ID is not the
+        email (frappe#47933)."""
+        accounts = {
+            "existing-account@example.com": frappe.db.get_value(
+                "User", {"email": "existing-account@example.com"}
             )
+            or frappe.get_doc(
+                doctype="User",
+                email="existing-account@example.com",
+                first_name="Existing",
+                send_welcome_email=0,
+            )
+            .insert(ignore_permissions=True)
+            .name,
+            "existing-random-id@example.com": create_user_whose_id_is_not_their_email(
+                "existing-random-id@example.com"
+            ),
+        }
+        users_before = frappe.db.count("User")
 
-        invitation = make_invitation(email)
-        response = self.redeem(invitation)
+        for email, user in accounts.items():
+            with self.subTest(email):
+                invitation = make_invitation(email)
+                response = self.redeem(invitation)
 
-        self.assertEqual(self.logged_in_as, [])
-        # the link still ends in Insights: the login page sends them there
-        self.assertEqual(response.location, f"/login?redirect-to={quote(get_app_url())}")
-        # the invitation still did its job
-        self.assertEqual(
-            frappe.db.get_value("Insights User Invitation", invitation.name, "status"), "Accepted"
-        )
-        self.assertIn("Insights User", frappe.get_roles(email))
+                self.assertEqual(self.logged_in_as, [])
+                # the link still ends in Insights: the login page sends them there
+                self.assertEqual(response.location, f"/login?redirect-to={quote(get_app_url())}")
+                # the invitation still did its job, on the account that holds the email
+                self.assertEqual(
+                    frappe.db.get_value("Insights User Invitation", invitation.name, "status"), "Accepted"
+                )
+                self.assertIn("Insights User", frappe.get_roles(user))
+
+        self.assertEqual(frappe.db.count("User"), users_before)
 
     # @feature settings.invite-users
     def test_a_new_invitee_is_signed_in(self):
         """A new invitee has no password yet, so the link is how they first get in."""
         email = "brand-new-invitee@example.com"
-        if frappe.db.exists("User", email):
-            frappe.delete_doc("User", email, force=True, ignore_permissions=True)
+        if user := frappe.db.get_value("User", {"email": email}):
+            frappe.delete_doc("User", user, force=True, ignore_permissions=True)
 
         invitation = make_invitation(email)
-        response = self.redeem(invitation)
+        # from Frappe v17 the new account gets a random ID, as on a site (frappe#47933)
+        with patch(
+            "frappe.core.doctype.user.user.email_as_user_id_in_tests", return_value=False, create=True
+        ):
+            response = self.redeem(invitation)
 
-        self.assertEqual(self.logged_in_as, [email])
+        (user,) = self.logged_in_as
+        self.assertEqual(frappe.db.get_value("User", user, "email"), email)
         self.assertNotEqual(response.location, "/login")
-        self.assertIn("Insights User", frappe.get_roles(email))
+        self.assertIn("Insights User", frappe.get_roles(user))
 
     # @feature settings.invite-users
     def test_an_unknown_key_is_refused(self):

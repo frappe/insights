@@ -1,7 +1,7 @@
 <script setup lang="tsx">
 import { Avatar } from 'frappe-ui'
 import { Eye, LayoutDashboard, MoreVertical, Star } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { __ } from '../translation'
 import useUserStore from '../users/users'
 import { DashboardListItem } from './dashboards'
@@ -15,15 +15,8 @@ const emit = defineEmits<{
 	'toggle-favorite': []
 }>()
 
-// a reader without an Insights role cannot list users, and gets the owner's name
-const userStore = props.dashboard.owner_name === undefined ? useUserStore() : null
-const ownerName = computed(
-	() =>
-		props.dashboard.owner_name ||
-		(props.dashboard.owner && userStore?.getName(props.dashboard.owner)) ||
-		props.dashboard.owner ||
-		'',
-)
+// a reader without an Insights role cannot list users, and gets the owner's name but not their ID
+const userStore = props.dashboard.owner ? useUserStore() : null
 const noSharedPreview = __("Each viewer sees their own data, so there's no shared preview")
 const previewFailed = ref(false)
 watch(
@@ -106,11 +99,11 @@ watch(
 						<Avatar
 							class="shrink-0"
 							size="xs"
-							:label="ownerName"
+							:label="dashboard.owner_name"
 							:image="dashboard.owner && userStore?.getImage(dashboard.owner)"
 						/>
 						<span class="truncate text-xs text-ink-gray-5">
-							{{ ownerName }}
+							{{ dashboard.owner_name }}
 						</span>
 					</div>
 					<div class="flex shrink-0 items-center gap-1">

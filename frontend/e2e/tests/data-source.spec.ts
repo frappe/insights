@@ -175,7 +175,8 @@ test.describe('data-source', () => {
 		await dialog.getByLabel('Port').fill('3999')
 		await dialog.getByLabel('Database Name').fill('e2e_no_such_database')
 		await dialog.getByLabel('Username').fill('e2e_no_such_user')
-		await dialog.getByLabel('Password').fill('e2e-no-such-password')
+		// The field's "Show password" button also matches a label of "Password".
+		await dialog.getByRole('textbox', { name: 'Password' }).fill('e2e-no-such-password')
 
 		await dialog.getByRole('button', { name: 'Connect' }).click()
 

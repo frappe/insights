@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { __ } from '../../translation'
 import { SankeyChartConfig } from '../../types/chart.types'
-import { ColumnOption, DimensionOption } from '../../types/query.types'
+import { ColumnOption, Dimension, DimensionOption, Measure } from '../../types/query.types'
 import CollapsibleSection from './CollapsibleSection.vue'
 import InlineFormControlLabel from '../../components/InlineFormControlLabel.vue'
 import DimensionPicker from './DimensionPicker.vue'
@@ -16,9 +16,9 @@ const props = defineProps<{
 const config = defineModel<SankeyChartConfig>({
 	required: true,
 	default: () => ({
-		source_column: {},
-		target_column: {},
-		value_column: {},
+		source_column: {} as Dimension,
+		target_column: {} as Dimension,
+		value_column: {} as Measure,
 	}),
 })
 </script>

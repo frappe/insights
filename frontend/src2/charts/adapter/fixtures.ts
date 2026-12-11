@@ -781,6 +781,7 @@ export type TableChartSpec = {
 	numberFormat?: NumberFormat
 	numberFormats?: Record<string, NumberFormat>
 	colorScale?: boolean
+	blankEmptyCells?: boolean
 	/** A cell rule the author set, e.g. red wherever revenue falls under target. */
 	highlight?: { column: string; below: number; color: ConditionalColor }
 	stickyColumns?: string[]
@@ -812,6 +813,7 @@ export function tableChart(spec: TableChartSpec): ChartAdapterInput {
 		...(spec.numberFormat ? { number_format: spec.numberFormat } : {}),
 		...(spec.numberFormats ? { number_formats: spec.numberFormats } : {}),
 		...(spec.colorScale ? { enable_color_scale: true } : {}),
+		...(spec.blankEmptyCells ? { blank_empty_cells: true } : {}),
 		...(spec.highlight ? { conditional_formatting: cellRule(spec.highlight) } : {}),
 		...(spec.stickyColumns ? { sticky_columns: spec.stickyColumns } : {}),
 		...(spec.columnWidths ? { column_widths: spec.columnWidths } : {}),

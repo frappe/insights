@@ -20,6 +20,8 @@ from insights.tests.factories import (
     create_test_dashboard,
     create_test_query,
     create_test_workbook,
+    create_user,
+    create_user_whose_id_is_not_their_email,
     execute_test_query,
 )
 from insights.tests.permissions_utils import (
@@ -326,7 +328,7 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
         update_share_permissions(
             workbook.name,
             [
-                {"user": "Administrator", "read": 1, "write": 1},
+                {"user": frappe.db.get_value("User", "Administrator", "email"), "read": 1, "write": 1},
                 {"user": USER_1, "read": 1, "write": 0},
             ],
         )
@@ -354,7 +356,10 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
 
         def echoed(**access):
             shown = get_share_permissions(workbook.name)["user_permissions"]
-            return [{**permission, **access.get(permission["user"], {})} for permission in shown]
+            return [
+                {**permission, "user": permission["email"], **(access.get(permission["email"]) or {})}
+                for permission in shown
+            ]
 
         with self.as_user(USER_1):
             update_share_permissions(workbook.name, [*echoed(), {"user": USER_2, "read": 1, "write": 0}])
@@ -390,6 +395,61 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
             update_share_permissions(workbook.name, [{"user": NON_INSIGHTS_USER, "read": 0, "write": 0}])
             with self.assertRaisesRegex(frappe.ValidationError, "not an Insights user"):
                 update_share_permissions(workbook.name, [{"user": NON_INSIGHTS_USER, "read": 1, "write": 0}])
+
+    # @feature permissions.share-workbook-user
+    def test_a_workbook_shared_by_email_reaches_a_user_whose_id_is_not_their_email(self):
+        """The share dialog sends emails, and returns the shares it shows the same way."""
+        peer = create_user_whose_id_is_not_their_email("wb-peer-random@example.com", roles=["Insights User"])
+        workbook = create_test_workbook(USER_1)
+
+        with self.as_user(USER_1):
+            update_share_permissions(
+                workbook.name, [{"user": "wb-peer-random@example.com", "read": 1, "write": 0}]
+            )
+            shown = get_share_permissions(workbook.name)["user_permissions"]
+            update_share_permissions(workbook.name, [{**p, "user": p["email"]} for p in shown])
+
+        self.assert_visible_to(peer, DT.WORKBOOK, workbook.name)
+        shared = frappe.get_all(
+            "DocShare",
+            filters={"share_doctype": DT.WORKBOOK, "share_name": workbook.name, "everyone": 0},
+            fields=["user", "read", "write"],
+        )
+        self.assertEqual([(s.user, s.read, s.write) for s in shared if s.user == peer], [(peer, 1, 0)])
+
+    # @feature permissions.share-workbook-user
+    def test_a_real_user_who_holds_administrators_email_gets_the_share(self):
+        """Before frappe#47933 two users can hold one email, Administrator among them."""
+        if frappe.get_meta("User").get_field("email").unique:
+            self.skipTest("User.email is unique from Frappe v17")
+        frappe.db.set_value("User", "Administrator", "email", "boss-share@example.com", update_modified=False)
+        boss = create_user("boss-share@example.com", roles="Insights User").name
+        workbook = create_test_workbook(USER_1)
+
+        with self.as_user(USER_1):
+            update_share_permissions(
+                workbook.name, [{"user": "boss-share@example.com", "read": 1, "write": 0}]
+            )
+
+        self.assertEqual(
+            frappe.get_all(
+                "DocShare",
+                filters={"share_doctype": DT.WORKBOOK, "share_name": workbook.name, "user": ("!=", USER_1)},
+                pluck="user",
+            ),
+            [boss],
+        )
+
+        # the owner rides along when the dialog sends back an Administrator-owned
+        # workbook's shares; it must not become a share for the real user
+        imported = create_test_workbook("Administrator")
+        update_share_permissions(imported.name, [{"user": "boss-share@example.com", "read": 1, "write": 1}])
+        self.assertNotIn(
+            boss,
+            frappe.get_all(
+                "DocShare", filters={"share_doctype": DT.WORKBOOK, "share_name": imported.name}, pluck="user"
+            ),
+        )
 
     # @feature permissions.viewer-cannot-edit
     def test_a_folder_is_read_and_changed_on_its_workbook_grant(self):
@@ -871,6 +931,20 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
                     workbook.name,
                     title="Permissions Test Dashboard Read Only",
                 )
+
+    # @feature permissions.share-dashboard
+    def test_a_dashboard_shared_by_email_reaches_a_user_whose_id_is_not_their_email(self):
+        """The share dialog sends emails, and returns the people it shows the same way."""
+        peer = create_user_whose_id_is_not_their_email("db-peer-random@example.com", roles=["Insights User"])
+        workbook = create_test_workbook(USER_1)
+        dashboard = create_test_dashboard(USER_1, workbook.name)
+
+        with self.as_user(USER_1):
+            update_dashboard_access(dashboard.name, ["db-peer-random@example.com"])
+            shown = frappe.get_doc(DT.DASHBOARD, dashboard.name).get_people_with_access()
+            update_dashboard_access(dashboard.name, [person.email for person in shown])
+
+        self.assert_visible_to(peer, DT.DASHBOARD, dashboard.name)
 
     # @feature permissions.chart-access-follows
     def test_permission_for_chart(self):

@@ -12,9 +12,9 @@ export type DashboardListItem = {
 	title: string
 	/** Not sent to a reader without an Insights role, who cannot open the workbook. */
 	workbook?: string
-	/** A reader without an Insights role gets `owner_name` instead. */
+	/** Not sent to a reader without an Insights role. */
 	owner?: string
-	owner_name?: string
+	owner_name: string
 	folder?: string | null
 	creation: string
 	modified: string
@@ -66,7 +66,7 @@ export type DashboardView = 'grid' | 'list'
 /** The view the Dashboards page shows, kept in the browser for each user. */
 export function useDashboardView() {
 	return useStorage<DashboardView>(
-		`insights:dashboard-view:${session.user.email}`,
+		`insights:dashboard-view:${session.user.user_id}`,
 		'list',
 		localStorage,
 	)

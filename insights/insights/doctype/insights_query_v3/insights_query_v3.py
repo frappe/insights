@@ -90,6 +90,7 @@ class InsightsQueryv3(Document):
 
         d = super().as_dict(*args, **kwargs)
         d.read_only = not can_write(self)
+        d.owner_name = self.owner and frappe.utils.get_fullname(self.owner)
         return d
 
     def before_rename(self, old_name, new_name, merge=False):
@@ -102,6 +103,7 @@ class InsightsQueryv3(Document):
         standard.guard_member(self)
         if not (self.flags.force_delete or standard.deleted_with_workbook(self)):
             refuse_delete_while_linked(self, taken=("Insights Alert", "Insights Query Reference"))
+            self.refuse_delete_while_an_alert_message_reads_it()
 
         for alert in frappe.get_all("Insights Alert", filters={"query": self.name}, pluck="name"):
             frappe.delete_doc("Insights Alert", alert, force=True, ignore_permissions=True)
@@ -113,6 +115,20 @@ class InsightsQueryv3(Document):
         # Clean up empty folders
         if self.folder:
             self.cleanup_empty_folder(self.folder)
+
+    def refuse_delete_while_an_alert_message_reads_it(self):
+        """An alert whose message reads this query would fail every send.
+        Frappe reports the row as its alert, which `on_trash` deletes only when
+        this is the alert's own query, so the link check above lets it pass."""
+        from frappe.model.delete_doc import raise_link_exists_exception
+
+        for alert in frappe.get_all(
+            "Insights Alert Query",
+            filters={"query": self.name, "parenttype": "Insights Alert"},
+            pluck="parent",
+        ):
+            if frappe.db.get_value("Insights Alert", alert, "query") != self.name:
+                raise_link_exists_exception(self, "Insights Alert", alert)
 
     def after_delete(self):
         standard.export_member(self)
@@ -779,21 +795,32 @@ class InsightsQueryv3(Document):
             # no row meets a condition, whatever it says about an empty result
             condition_met = count > 0 and bool(pd.notna(meets) and meets)
 
-            rows = []
-            if condition_met or rows_when_unmet:
-                results, _time_taken = execute_ibis_query(
-                    query,
-                    page_size=page_size,
-                    cache=False,
-                    reference_doctype=self.doctype,
-                    reference_name=self.execution_reference,
-                )
-                rows = results.to_dict(orient="records")
+            rows = self.read_rows(query, page_size) if condition_met or rows_when_unmet else []
         except Exception as e:
             self.capture_failure(e)
             raise
 
         return frappe._dict(count=count, condition_met=condition_met, rows=rows)
+
+    def execute_rows_for_alert(self, page_size):
+        """The first `page_size` rows, in one statement. A query an alert's
+        message reads has no condition to test."""
+        try:
+            return self.read_rows(self.get_builder(force=True).query, page_size)
+        except Exception as e:
+            self.capture_failure(e)
+            raise
+
+    def read_rows(self, query, page_size):
+        """The first `page_size` rows of a built query, read fresh, for an alert."""
+        results, _time_taken = execute_ibis_query(
+            query,
+            page_size=page_size,
+            cache=False,
+            reference_doctype=self.doctype,
+            reference_name=self.execution_reference,
+        )
+        return results.to_dict(orient="records")
 
     @insights_whitelist()
     def export(self):
@@ -835,8 +862,15 @@ class InsightsQueryv3(Document):
 
     @insights_whitelist()
     def duplicate(self):
-        new_query = frappe.copy_doc(self)
-        new_query.title = f"{self.title} (Copy)"
+        # `self` is built from the request body (`insights.api.run_doc_method`),
+        # so the copy is made from the stored row. `variables` is `no_copy` for
+        # its secrets, but a copy keeps the rows, so the other `no_copy` field
+        # is cleared here instead.
+        stored = frappe.get_doc(self.doctype, self.name)
+        new_query = frappe.copy_doc(stored)
+        new_query.title = f"{stored.title} (Copy)"
+        new_query.kept_for_desk = 0
+        new_query.old_name = None
         new_query.insert()
         return new_query.name
 

@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, now_datetime
 
 import insights
@@ -32,7 +32,7 @@ con.close()
 """
 
 
-class TestInsightsQueryExecutionLog(FrappeTestCase):
+class TestInsightsQueryExecutionLog(IntegrationTestCase):
     def setUp(self):
         frappe.db.delete("Insights Query Execution Log")
 

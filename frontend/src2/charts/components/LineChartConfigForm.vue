@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { LineChartConfig, Series, SeriesLine, YAxisLine } from '../../types/chart.types'
+import {
+	LineChartConfig,
+	Series,
+	SeriesLine,
+	SplitBy,
+	XAxis,
+	YAxisLine,
+} from '../../types/chart.types'
 import { ColumnOption, DimensionOption } from '../../types/query.types'
 import { computed } from 'vue'
 import { isStacked, plotsStackable, takesTrendLine } from '../adapter/axis'
@@ -18,9 +25,9 @@ const props = defineProps<{
 const config = defineModel<LineChartConfig>({
 	required: true,
 	default: () => ({
-		x_axis: {},
-		y_axis: {},
-		split_by: {},
+		x_axis: {} as XAxis,
+		y_axis: {} as YAxisLine,
+		split_by: {} as SplitBy,
 	}),
 })
 
