@@ -628,10 +628,12 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
 
     # @feature permissions.member-row-saved-with-member
     def test_a_row_of_a_member_is_saved_with_it_and_never_on_its_own(self):
-        """`frappe.client.save` and `/api/resource` can save or delete a child
-        row on its own. The member's checks (linked charts, visibility, the
+        """Before Frappe v17, `frappe.client.save` and `/api/resource` can save
+        or delete a child row on its own. The member's checks (linked charts, visibility, the
         standard guard) run only when the member saves, so a row saved on its own
         skips them."""
+        if hasattr(frappe.client, "update_child_doc"):
+            self.skipTest("this frappe saves a child row sent to frappe.client through its parent")
         workbook = create_test_workbook(USER_1)
         query = create_test_query(USER_1, workbook.name)
         chart = create_test_chart(USER_1, workbook.name, query.name)
@@ -707,6 +709,8 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
         """`frappe.client.save` finds the parent doctype case-insensitively, but
         stores the `parenttype` string as sent, and SQL matches that string. So
         every spelling that frappe resolves to a member must be refused."""
+        if hasattr(frappe.client, "update_child_doc"):
+            self.skipTest("this frappe saves a child row sent to frappe.client through its parent")
         workbook = create_test_workbook(USER_1)
         query = create_test_query(USER_1, workbook.name)
         chart = create_test_chart(USER_1, workbook.name, query.name)

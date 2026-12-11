@@ -3,6 +3,8 @@ from frappe.query_builder import Case
 from frappe.query_builder.functions import IfNull
 from frappe.utils import create_batch
 
+from insights.compat import connection_for
+
 CHART = "Insights Chart v3"
 QUERY = "Insights Query v3"
 ALERT = "Insights Alert"
@@ -31,6 +33,9 @@ DELETED_REFERENCES = (
 )
 
 # What it unlinks rather than deletes, because the row is someone else's record.
+# From Frappe v17 Activity Log is a log DocType: its rows are in the site's SQLite
+# log database, which commits each statement. A run that fails after it leaves
+# them unlinked from caches that are still there, which the next run deletes.
 CLEARED_REFERENCES = (
     ("Communication", "reference_doctype", "reference_name"),
     ("Activity Log", "reference_doctype", "reference_name"),
@@ -218,7 +223,7 @@ def delete_documents(doctype: str, names: list[str]) -> None:
             frappe.db.delete(table, {doctype_column: doctype, name_column: ("in", batch)})
 
         for table, doctype_column, name_column in CLEARED_REFERENCES:
-            frappe.db.set_value(
+            connection_for(table).set_value(
                 table,
                 {doctype_column: doctype, name_column: ("in", batch)},
                 {doctype_column: None, name_column: None},
