@@ -4,8 +4,10 @@ from collections.abc import Callable
 
 import frappe
 from frappe.query_builder.functions import Max
+from pypika.terms import Criterion
 
 from insights.permissions import InsightsPermissions
+from insights.utils import json_like
 
 DEFAULT_SOURCES = ("created", "shared")
 NEGATED_OPERATORS = {"!=": "=", "not like": "like", "not in": "in"}
@@ -96,28 +98,34 @@ def match_operations(key: str, column: str) -> Match:
     """
 
     def match(is_pattern, values):
-        return _readable(
-            "Insights Query v3", column, [_operations_filters(key, v, is_pattern) for v in values]
+        Query = frappe.qb.DocType("Insights Query v3")
+        names = (
+            frappe.qb.from_(Query)
+            .select(Query.name)
+            .where(Criterion.any(_operations_match(Query, key, v, is_pattern) for v in values))
+            .run(pluck=True)
         )
+        if not names:
+            return []
+        return _readable("Insights Query v3", column, [[["name", "in", names]]])
 
     return match
 
 
-def _operations_filters(key: str, value: str, is_pattern: bool) -> list:
+def _operations_match(Query, key: str, value: str, is_pattern: bool) -> Criterion:
     def contains(k, v):
-        return ["operations", "like", "%" + OPERATIONS_KEYS[k].format(v) + "%"]
+        return json_like(Query.operations, "%" + OPERATIONS_KEYS[k].format(v) + "%")
 
     if is_pattern:
-        return [contains(key, value)]
+        return contains(key, value)
     if key == "table_name":
         table = frappe.db.get_value("Insights Table v3", value, ["data_source", "table"], as_dict=True)
         if not table:
-            return [contains("table_name", _escape_like(value))]
-        return [
-            contains("data_source", _escape_like(table.data_source)),
-            contains("table_name", _escape_like(table.table)),
-        ]
-    return [contains(key, _escape_like(value))]
+            return contains("table_name", _escape_like(value))
+        return contains("data_source", _escape_like(table.data_source)) & contains(
+            "table_name", _escape_like(table.table)
+        )
+    return contains(key, _escape_like(value))
 
 
 def _readable(doctype: str, column: str, alternatives: list[list]) -> list:

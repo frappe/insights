@@ -1,7 +1,6 @@
 import ast
 
 import frappe
-from frappe.query_builder.functions import Cast_
 
 from insights.insights.doctype.insights_data_source_v3.ibis.utils import (
     BACKEND_ATTRIBUTE_NAMES,
@@ -9,6 +8,7 @@ from insights.insights.doctype.insights_data_source_v3.ibis.utils import (
     attributes_of,
 )
 from insights.upgrade import add_item
+from insights.utils import json_like
 
 QUERY = "Insights Query v3"
 CHART = "Insights Chart v3"
@@ -31,12 +31,11 @@ def execute():
     which an expression may no longer do. The owner is told.
     """
     for doctype, field in ((QUERY, "operations"), (CHART, "config")):
-        # The column is JSON, which PostgreSQL cannot match with LIKE until it is cast to text
         table = frappe.qb.DocType(doctype)
         for doc in (
             frappe.qb.from_(table)
             .select(table.name, table.title, table.owner, table[field])
-            .where(Cast_(table[field], "varchar").like("%expression%"))
+            .where(json_like(table[field], "%expression%"))
             .run(as_dict=True)
         ):
             content = frappe.parse_json(doc[field])

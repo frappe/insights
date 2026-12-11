@@ -29,11 +29,15 @@ def execute():
 
 
 def backfill_table_columns():
-    tables = frappe.get_all(
-        "Insights Table v3",
-        filters={"columns": ["is", "not set"]},
-        fields=["name", "data_source", "table"],
-        order_by="data_source",
+    # PostgreSQL cannot compare a json column with '', which frappe's "is not set" filter does
+    # before frappe#42794. A JSON column never holds '' on MariaDB either.
+    Table = frappe.qb.DocType("Insights Table v3")
+    tables = (
+        frappe.qb.from_(Table)
+        .select(Table.name, Table.data_source, Table["table"])
+        .where(Table["columns"].isnull())
+        .orderby(Table.data_source)
+        .run(as_dict=True)
     )
 
     for table in tables:
