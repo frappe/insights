@@ -18,7 +18,7 @@ export type UpgradeItem = {
 	/** The names and values the item's sentence shows, by key, as the patch stored them. */
 	data?: Record<string, any>
 	/** Each user the data names, as the sentence calls them. */
-	people?: Record<string, { full_name: string; first_name: string }>
+	people?: Record<string, { email?: string; full_name: string; first_name: string }>
 	/** The workbook the reference is opened in, if it has a route in the app. */
 	workbook: string | null
 	/** The desk form of a reference the app has no page for, such as a user. */
@@ -51,7 +51,7 @@ const showWizard = ref(false)
 let stored: ReturnType<typeof useStorage<Progress>> | undefined
 function progressStore() {
 	stored ??= useStorage<Progress>(
-		`insights:upgrade-wizard:${session.user.email}`,
+		`insights:upgrade-wizard:${session.user.user_id}`,
 		freshProgress(),
 		localStorage,
 		{ mergeDefaults: true },
@@ -72,7 +72,7 @@ const steps = computed(() =>
 	wizardSteps(items.value, {
 		can: can.value,
 		admin: admin.value,
-		me: session.user.email,
+		me: session.user.user_id,
 	}),
 )
 

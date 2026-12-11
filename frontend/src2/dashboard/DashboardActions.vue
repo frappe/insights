@@ -11,12 +11,6 @@ const props = defineProps<{ actions: DashboardAction[] }>()
 const first = computed(() => props.actions[0])
 const rest = computed(() => props.actions.slice(1).map(toOption))
 
-// An action holds the bare lucide name, because a host outside Insights uses
-// its own icon component. frappe-ui names the same icon `lucide-<name>`.
-function iconClass(action: DashboardAction) {
-	return action.icon ? `lucide-${action.icon}` : undefined
-}
-
 // `resolveHref` returns a URL under the app's base, but the router matches the
 // path without it. So the same constant removes it here.
 function toRoute(href: string) {
@@ -30,18 +24,29 @@ function target(action: DashboardAction) {
 }
 
 function toOption(action: DashboardAction) {
-	return { label: action.label, icon: iconClass(action), ...target(action) }
+	return { label: action.label, icon: action.icon, ...target(action) }
 }
 </script>
 
 <template>
-	<Button
-		v-if="first"
-		variant="outline"
-		:label="first.label"
-		:iconLeft="iconClass(first)"
-		v-bind="target(first)"
-	/>
+	<!-- on a phone the label would take the room of the dashboard's name in the
+	     header, so the first action is its icon alone -->
+	<template v-if="first">
+		<Button
+			class="max-sm:hidden"
+			variant="outline"
+			:label="first.label"
+			:iconLeft="first.icon"
+			v-bind="target(first)"
+		/>
+		<Button
+			class="sm:hidden"
+			variant="outline"
+			:label="first.label"
+			:icon="first.icon"
+			v-bind="target(first)"
+		/>
+	</template>
 	<Dropdown v-if="rest.length" align="end" :options="rest">
 		<Button variant="outline">
 			<template #icon>

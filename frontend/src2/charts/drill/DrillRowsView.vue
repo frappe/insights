@@ -41,7 +41,11 @@ function recordLink(column: QueryResultColumn, row: QueryResultRow) {
 
 <template>
 	<div class="flex h-full w-full overflow-hidden">
-		<ResultPane :query="rows" :find-target="props.findTarget">
+		<!-- The grid's sticky header and index cells fill with the page's
+		     surfaces, but the dialog is a raised surface, lighter in dark mode.
+		     Without a page surface of its own, the header melts into the dialog
+		     and the index column shows as a darker stripe. -->
+		<ResultPane class="bg-surface-base" :query="rows" :find-target="props.findTarget">
 			<template #grid="{ rows: page, currentPage, pageSize }">
 				<!-- no drill from here: the stack led the reader to these rows, and a
 				     drill started inside it would nest a second stack -->

@@ -11,14 +11,6 @@ from frappe.model.document import Document
 from frappe.utils.caching import site_cache
 
 from insights import user_permissions
-from insights.insights.doctype.insights_data_source_v3.ibis_utils import (
-    exec_with_return,
-)
-from insights.insights.doctype.insights_table_v3.insights_table_v3 import (
-    desk_reads_table,
-    get_table_name,
-    is_site_db,
-)
 from insights.not_permitted import refuse
 from insights.telemetry import capture_share_granted
 
@@ -319,7 +311,11 @@ def check_table_permission(data_source, table, user=None, raise_error=True):
     A refusal raises `NotPermitted`, which `answers_refusal` catches, as every
     other check here does: this reader may not read this data.
     """
-    # permissions imports this module
+    from insights.insights.doctype.insights_table_v3.insights_table_v3 import (
+        desk_reads_table,
+        get_table_name,
+        is_site_db,
+    )
     from insights.permissions import check_app_permission
 
     user = user or frappe.session.user
@@ -353,6 +349,8 @@ def team_grant(data_source, table, user=None) -> list[str] | None:
     without a restriction grants the whole table. The site database never asks:
     desk decides there.
     """
+    from insights.insights.doctype.insights_table_v3.insights_table_v3 import get_table_name
+
     if not frappe.db.get_single_value("Insights Settings", "enable_permissions"):
         return None
 
@@ -389,6 +387,8 @@ def apply_table_restrictions(table, data_source, table_name, user=None):
 
 def restriction_predicate(table, restrictions: list[str]):
     """The Table Restrictions as one condition over `table`'s columns. A row that meets any one passes."""
+    from insights.insights.doctype.insights_data_source_v3.ibis_utils import exec_with_return
+
     columns = {column: table[column] for column in table.schema().names}
     predicates = [exec_with_return(expression.strip(), columns) for expression in restrictions]
     return functools.reduce(operator.or_, predicates)

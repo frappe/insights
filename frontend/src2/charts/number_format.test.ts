@@ -54,6 +54,14 @@ describe("what the Measure's own format says", () => {
 	})
 
 	// @feature charts.measure-unit
+	it('prints the places a percent has, not the noise its scaling adds', () => {
+		const print = numberFormatter(null, measure('rate', 'percent'))
+		expect(print(0.279)).toBe('27.9%')
+		expect(print(0.034)).toBe('3.4%')
+		expect(numberFormatter()(98765432109.99)).toBe('98,765,432,109.99')
+	})
+
+	// @feature charts.measure-unit
 	it('prints the site currency where the site puts it', () => {
 		session.site.currency = 'INR'
 		session.site.currency_symbols = {
