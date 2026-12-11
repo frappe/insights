@@ -231,11 +231,12 @@ def validate_member_share(share, method=None):
 def refuse_member_row_alone(row, method=None):
     """Refuse a child row of a workbook member that is saved on its own.
 
-    `frappe.client.save` and `/api/resource` can save a child row directly.
-    They check only write on the parent, so the member's checks on its rows are
-    skipped: which charts a dashboard shows, which roles a level names, the
-    standard guard. The member's own save does not run its rows' hooks, so a
-    row whose hook runs was saved on its own.
+    A row saved directly skips the member's checks on its rows: which charts a
+    dashboard shows, which roles a level names, the standard guard. Server code
+    can do that, and before Frappe v17 so can `frappe.client.save` and
+    `/api/resource`, which check only write on the parent. The member's own
+    save does not run its rows' hooks, so a row whose hook runs was saved on
+    its own.
 
     frappe resolves `parenttype` ignoring case and trailing spaces, but stores
     the string as sent. So check the resolved doctype name.
