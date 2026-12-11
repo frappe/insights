@@ -15,6 +15,7 @@ from frappe.sessions import clear_sessions
 from frappe.tests import IntegrationTestCase
 
 from insights.api.user import accept_invitation, invite_users
+from insights.compat import connection_for
 from insights.tests.factories import create_user, create_user_whose_id_is_not_their_email
 from insights.utils import get_app_url
 
@@ -227,8 +228,7 @@ class TestInvitationLinkIsKept(IntegrationTestCase):
         if user := frappe.db.get_value("User", {"email": email}):
             # a new invitee was signed in
             clear_sessions(user, force=True)
-            if frappe.db.table_exists("Activity Log"):  # not a framework DocType from Frappe v17
-                frappe.db.delete("Activity Log", {"user": user})
+            connection_for("Activity Log").delete("Activity Log", {"user": user})
             self.delete("User", user)
         # deleting a user keeps its contact
         for contact in frappe.get_all("Contact", filters={"email_id": email}, pluck="name"):

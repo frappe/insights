@@ -103,6 +103,31 @@ class TestChartQueryCacheRetirement(InsightsIntegrationTestCase):
         self.assertFalse(frappe.db.exists("Version", {"ref_doctype": QUERY, "docname": cache}))
 
     # @feature upgrade.cached-queries-removed
+    def test_the_activity_on_a_cache_is_kept_and_unlinked(self):
+        """From Frappe v17 Activity Log lives in the site's log database, not
+        the site database, and the rollback after this test does not reach it."""
+        _chart, cache = self.cached_query()
+        log = frappe.get_doc(
+            {
+                "doctype": "Activity Log",
+                "subject": "Chart Query Cache Test Activity",
+                "reference_doctype": QUERY,
+                "reference_name": cache,
+                "timeline_doctype": QUERY,
+                "timeline_name": cache,
+            }
+        ).insert(ignore_permissions=True)
+        self.addCleanup(frappe.delete_doc, "Activity Log", log.name, force=True, ignore_permissions=True)
+
+        retire()
+
+        log = frappe.get_doc("Activity Log", log.name)
+        self.assertEqual(
+            (log.reference_doctype, log.reference_name, log.timeline_doctype, log.timeline_name),
+            (None, None, None, None),
+        )
+
+    # @feature upgrade.cached-queries-removed
     def test_a_cache_an_alert_watches_stays_as_a_query_and_nobody_is_told(self):
         chart, cache = self.cached_query()
         alert = frappe.get_doc(
