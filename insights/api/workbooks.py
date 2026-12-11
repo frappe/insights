@@ -16,7 +16,7 @@ from insights.api.list_filters import (
 from insights.decorators import insights_whitelist
 from insights.permissions import user_ids_of, validate_shareable_users
 from insights.telemetry import capture_share_granted
-from insights.utils import DocShare, full_names
+from insights.utils import DocShare, full_names, json_text
 
 # Filters the list's filter control declares beyond the workbook's own columns
 WORKBOOK_FILTERS = {
@@ -120,7 +120,7 @@ def _workbook_data_sources(names: list[str]) -> dict[str, list[str]]:
     for query in frappe.get_all(
         "Insights Query v3", filters={"workbook": ["in", names]}, fields=["workbook", "operations"]
     ):
-        for source in re.findall(r'"data_source": "([^"]+)"', query.operations or ""):
+        for source in re.findall(r'"data_source": "([^"]+)"', json_text(query.operations)):
             sources = counts.setdefault(query.workbook, {})
             sources[source] = sources.get(source, 0) + 1
     return {name: sorted(sources, key=sources.get, reverse=True) for name, sources in counts.items()}

@@ -18,7 +18,7 @@ import insights
 from insights import not_permitted, user_permissions
 from insights.exceptions import TableNotStored
 from insights.permission_user import get_permission_user
-from insights.utils import InsightsDataSourcev3
+from insights.utils import InsightsDataSourcev3, json_text
 
 
 class InsightsTablev3(Document):
@@ -346,7 +346,7 @@ def get_stored_columns(
     for table in tables:
         if not table.columns:
             continue
-        if needle and needle not in table.columns.lower():
+        if needle and needle not in json_text(table.columns).lower():
             continue
         if not check_table_permission(table.data_source, table.table, user=user, raise_error=False):
             continue
