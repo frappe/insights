@@ -14,9 +14,11 @@ import {
 	wheneverChanges,
 } from '../helpers'
 import { confirmDialog } from '../helpers/confirm_dialog'
+import { confirmDuplicateWorkbook } from '../helpers/duplicate_workbook'
 import useDocumentResource from '../helpers/resource'
 import { getLinkedQueries } from '../query/linked_queries'
 import useQuery, { newQuery } from '../query/query'
+import { useIsMobile } from '../composables/useIsMobile'
 import router from '../router'
 import session from '../session'
 import type { Operation } from '../types/query.types'
@@ -195,7 +197,7 @@ function makeWorkbook(name: string) {
 		router.replace(`/workbook/${workbook.name}`)
 	}
 
-	const isOwner = computed(() => workbook.doc.owner === session.user?.email)
+	const isOwner = computed(() => workbook.doc.owner === session.user?.user_id)
 	const canShare = computed(() => Boolean(workbook.doc.can_share))
 
 	async function getSharePermissions(): Promise<UpdateSharePermissionsArgs> {
@@ -204,7 +206,7 @@ function makeWorkbook(name: string) {
 			return {
 				user_permissions: permissions.user_permissions.map((p: any) => {
 					return {
-						email: p.user,
+						email: p.email || p.user,
 						full_name: p.full_name || p.user,
 						user_image: p.user_image,
 						access: p.read ? (p.write ? 'edit' : 'view') : undefined,
@@ -235,22 +237,16 @@ function makeWorkbook(name: string) {
 	}
 
 	function duplicate() {
-		confirmDialog({
-			title: __('Duplicate Workbook'),
+		confirmDuplicateWorkbook({
 			message: __(
-				'Duplicating this workbook will create a new workbook and copy all queries, charts and dashboards to it. Do you want to continue?',
+				'Duplicating this workbook creates a new workbook that you own and can edit, with a copy of all its queries, charts and dashboards.',
 			),
-			onSuccess: () => {
-				workbook
-					.call('duplicate')
-					.then((name: any) => {
-						toast.success(__('Workbook duplicated successfully'))
-						window.location.href = router.resolve({
-							name: 'Workbook',
-							params: { workbook_name: name },
-						}).href
-					})
-					.catch(showErrorToast)
+			duplicate: () => workbook.call('duplicate', {}, { showError: false }),
+			open: (name) => {
+				window.location.href = router.resolve({
+					name: 'Workbook',
+					params: { workbook_name: name },
+				}).href
 			},
 		})
 	}
@@ -360,8 +356,15 @@ function makeWorkbook(name: string) {
 		return call(method, { workbook: workbook.name, items }).catch(showErrorToast)
 	}
 
+	// Every control that edits the workbook or its items reads this, so a new one
+	// hides on a phone too. A phone reads a workbook. A user who cannot write it
+	// still edits it here without saving, so `doc.read_only` is not part of it.
+	const isMobile = useIsMobile()
+	const readOnly = computed(() => isMobile.value)
+
 	return reactive({
 		...toRefs(workbook),
+		readOnly,
 		canShare,
 		isOwner,
 

@@ -267,6 +267,7 @@ function updateTextWrap(column_name: string, wrap: boolean | undefined) {
 			</div>
 			<Toggle :label="__('Row totals')" v-model="config.show_row_totals" />
 			<Toggle :label="__('Column totals')" v-model="config.show_column_totals" />
+			<Toggle :label="__('Leave empty cells blank')" v-model="config.blank_empty_cells" />
 			<Toggle
 				v-if="config.values.length === 1"
 				:label="__('Color scale')"

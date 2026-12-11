@@ -15,6 +15,7 @@ export type WorkbookListItem = {
 	title: string
 	name: string
 	owner: string
+	owner_name: string
 	creation: string
 	modified: string
 	created_from_now: string
@@ -87,6 +88,7 @@ export type InsightsQueryv3 = {
 	doctype: 'Insights Query v3'
 	name: string
 	owner: string
+	owner_name?: string
 	modified?: string
 	title: string
 	workbook: string
@@ -147,6 +149,8 @@ export type InsightsDashboardv3 = {
 		full_name: string
 		user_image: string
 	}[]
+	/** Sent with `people_with_access`, to whoever may share. */
+	owner_name?: string
 	read_only: boolean
 	/** Whether the caller may widen the dashboard's Visibility or share it with a user. */
 	can_share?: boolean

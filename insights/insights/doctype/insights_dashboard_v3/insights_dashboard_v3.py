@@ -1,7 +1,6 @@
 # Copyright (c) 2025, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
 
-import hashlib
 import inspect
 import re
 from collections.abc import Callable
@@ -16,12 +15,13 @@ from frappe.utils.html_utils import sanitize_html
 from frappe.website.utils import cleanup_page_name
 
 from insights import standard
+from insights.decorators import insights_whitelist
 from insights.insights.doctype.insights_chart_v3.chart_query import (
     config_filter_group,
     derive_operations,
     result_column,
 )
-from insights.insights.query_utils import reachable_operations, transitive_closure
+from insights.insights.query_utils import transitive_closure
 from insights.not_permitted import answers_refusal, refused_doctypes, roles_without_read
 from insights.permission_user import runs_as
 from insights.permissions import same_rows_for_every_reader
@@ -243,6 +243,32 @@ class InsightsDashboardv3(Document):
         standard.export_member(self)
         delete_preview_file(self.name)
 
+    @insights_whitelist(methods=["POST"])
+    def duplicate(self):
+        """Copy this dashboard into its workbook. The copy shows the same charts.
+
+        It starts at Private, for the reason `InsightsChartv3.duplicate` gives.
+        The links that resolve to the original (`route`, `old_name`,
+        `share_link`) are cleared, so the copy gets a route from its own title.
+        The preview file is the original's, and goes when the original goes.
+        """
+        from insights.permissions import PRIVATE
+
+        # `self` is built from the request body (`insights.api.run_doc_method`),
+        # so the copy is made from the stored row
+        stored = frappe.get_doc(self.doctype, self.name)
+        # honour `no_copy`: a copy of a dashboard kept only for desk is the site's own
+        new_dashboard = frappe.copy_doc(stored, ignore_no_copy=False)
+        new_dashboard.title = f"{stored.title} (Copy)"
+        new_dashboard.visibility = PRIVATE
+        new_dashboard.set("visible_to_roles", [])
+        new_dashboard.route = None
+        new_dashboard.old_name = None
+        new_dashboard.share_link = None
+        new_dashboard.preview_image = None
+        new_dashboard.insert()
+        return new_dashboard.name
+
     @frappe.whitelist()
     def track_view(self, surface: str | None = None):
         view_log = frappe.qb.DocType("View Log")
@@ -277,6 +303,7 @@ class InsightsDashboardv3(Document):
         d.can_share = can_share(self)
         if d.can_share:
             d.people_with_access = self.get_people_with_access()
+            d.owner_name = frappe.utils.get_fullname(self.owner)
         d.has_workbook_access = frappe.has_permission("Insights Workbook", ptype="read", doc=self.workbook)
         # the stored items keep the key, not a value: the builder saves them back
         d.user_defaults = {
@@ -541,7 +568,6 @@ class InsightsDashboardv3(Document):
         if preview_refusal(self):
             return None
 
-        version = preview_versions([self.name])[self.name]
         with generate_preview_key(self.name, self.owner) as key:
             preview = get_page_preview(
                 # The browser runs on the server and passes a preview key, so
@@ -556,7 +582,7 @@ class InsightsDashboardv3(Document):
                 },
             )
             # the random part makes each render a new URL, so a browser does not show a cached one
-            file_url = f"{create_preview_file(preview, self.name)}?{version}.{frappe.generate_hash()[:4]}"
+            file_url = f"{create_preview_file(preview, self.name)}?{frappe.generate_hash()[:4]}"
             self.db_set("preview_image", file_url)
             return file_url
 
@@ -658,14 +684,12 @@ class InsightsDashboardv3(Document):
         it, only the client's user picker stopped a share to a portal user, who
         could then download the owner's rows.
         """
-        from insights.permissions import validate_shareable_users
+        from insights.permissions import user_ids_of, validate_shareable_users
 
         if not frappe.has_permission("Insights Dashboard v3", ptype="share", doc=self.name):
             frappe.throw("You do not have permission to share this dashboard")
 
         data = frappe.parse_json(data)
-        people_with_access = data.get("people_with_access") or []
-
         existing_shares = frappe.get_all(
             "DocShare",
             filters={
@@ -675,10 +699,18 @@ class InsightsDashboardv3(Document):
             },
             fields=["name", "user"],
         )
+        user_ids = user_ids_of(
+            data.get("people_with_access") or [], holders={share.user for share in existing_shares}
+        )
+
         # the dialog sends back every existing share, so check only new users.
         # Otherwise an old share, made before this check or to a user who has
         # since left Insights, would block every later save
-        validate_shareable_users(set(people_with_access) - {share.user for share in existing_shares})
+        shared_users = {share.user for share in existing_shares}
+        validate_shareable_users(
+            {email: user for email, user in user_ids.items() if user not in shared_users}
+        )
+        people_with_access = [user for user in user_ids.values() if user]
 
         # remove all existing shares that are not in the new list
         for share in existing_shares:
@@ -1114,80 +1146,11 @@ def delete_preview_file(dashboard_name: str):
         frappe.delete_doc("File", file, ignore_permissions=True)
 
 
-def preview_versions(dashboards: list[str]) -> dict[str, str]:
-    """A hash of what decides the rows each of `dashboards` shows: its owner,
-    whose rows a preview is drawn with, its charts and their owners, and every
-    query they read."""
-    owners = dict(
-        frappe.get_all(
-            "Insights Dashboard v3",
-            filters={"name": ("in", dashboards)},
-            fields=["name", "owner"],
-            as_list=True,
-        )
-    )
-    charts_of: dict[str, set[str]] = {}
-    for row in frappe.get_all(
-        "Insights Dashboard Chart v3",
-        filters={"parenttype": "Insights Dashboard v3", "parent": ("in", dashboards)},
-        fields=["parent", "chart"],
-    ):
-        charts_of.setdefault(row.parent, set()).add(row.chart)
-    charts = {
-        chart.name: chart
-        for chart in frappe.get_all(
-            "Insights Chart v3",
-            filters={"name": ("in", list(set().union(*charts_of.values())))},
-            fields=["name", "owner", "query", "config", "run_as_owner"],
-        )
-    }
-    operations = reachable_operations({chart.query for chart in charts.values()})
-
-    def state(chart_name: str) -> list:
-        chart = charts.get(chart_name)
-        if not chart:
-            return [chart_name]
-        queries = {chart.query, *transitive_closure(chart.query, operations_by_name=operations)}
-        return [
-            chart_name,
-            chart.owner,
-            chart.config,
-            chart.run_as_owner,
-            {q: operations.get(q) for q in sorted(queries)},
-        ]
-
-    return {
-        name: hashlib.sha256(
-            frappe.as_json(
-                [owners.get(name), *(state(chart) for chart in sorted(charts_of.get(name, ())))]
-            ).encode()
-        ).hexdigest()[:16]
-        for name in dashboards
-    }
-
-
-def current_previews(dashboards: list[str]) -> set[str]:
-    """The `dashboards` whose preview was drawn from the charts and queries
-    they have now. A chart may since read other rows than the image shows."""
-    if not dashboards:
-        return set()
-    versions = preview_versions(dashboards)
-    return {
-        dashboard.name
-        for dashboard in frappe.get_all(
-            "Insights Dashboard v3",
-            filters={"name": ("in", dashboards), "preview_image": ("is", "set")},
-            fields=["name", "preview_image"],
-        )
-        if dashboard.preview_image.partition("?")[2].partition(".")[0] == versions[dashboard.name]
-    }
-
-
 def preview_url(dashboard_name: str, preview_image: str | None) -> str | None:
     """Where the browser fetches a dashboard's preview from.
 
-    `preview_image` ends in a version that changes with each render, which
-    the URL keeps so a new render is not served from the browser's cache.
+    `preview_image` ends in a random part that changes with each render,
+    which the URL keeps so a new render is not served from the browser's cache.
     """
     if not preview_image:
         return None

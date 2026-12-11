@@ -3,7 +3,7 @@ msgstr ""
 "Project-Id-Version: frappe\n"
 "Report-Msgid-Bugs-To: hello@frappe.io\n"
 "POT-Creation-Date: 2026-06-21 10:42+0000\n"
-"PO-Revision-Date: 2026-11-23 13:46\n"
+"PO-Revision-Date: 2026-11-30 14:41\n"
 "Last-Translator: hello@frappe.io\n"
 "Language-Team: German\n"
 "MIME-Version: 1.0\n"
@@ -394,7 +394,7 @@ msgstr "Stornieren"
 
 #: insights/api/workbooks.py:426
 msgid "Cannot delete a folder that is not empty. Move its contents out first."
-msgstr ""
+msgstr "Ein nicht leerer Ordner kann nicht gelöscht werden. Verschieben Sie zuerst den Inhalt."
 
 #. Label of the cardinality (Select) field in DocType 'Insights Table Link'
 #: insights/insights/doctype/insights_table_link/insights_table_link.json
@@ -450,11 +450,11 @@ msgstr "Spalten auswählen"
 #. v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Choose how incremental sync writes rows: <b>Append Only</b> adds new rows, while <b>Update or Insert</b> updates matching keys and inserts new rows."
-msgstr ""
+msgstr "Legen Sie fest, wie die inkrementelle Synchronisierung Zeilen schreibt: <b>Nur anhängen</b> fügt neue Zeilen hinzu, während <b>Aktualisieren oder Einfügen</b> Zeilen mit übereinstimmenden Schlüsseln aktualisiert und neue Zeilen einfügt."
 
 #: insights/insights/doctype/insights_data_source_v3/ibis_utils.py:96
 msgid "Circular query reference detected while building \"{0}\""
-msgstr ""
+msgstr "Zirkuläre Abfragereferenz beim Erstellen von \"{0}\" erkannt"
 
 #: frontend/src2/dashboard/DashboardFilterEditor.vue:243
 #: frontend/src2/query/components/FiltersSelector.vue:143
@@ -463,7 +463,7 @@ msgstr "Löschen"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:13
 msgid "Clear Warehouse Data"
-msgstr ""
+msgstr "Warehouse-Daten löschen"
 
 #. Option for the 'Database Type' (Select) field in DocType 'Insights Data
 #. Source v3'
@@ -684,7 +684,7 @@ msgstr "Kumulative Summe"
 #. Label of the sync_cursor_column (Data) field in DocType 'Insights Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Cursor Column"
-msgstr ""
+msgstr "Cursor-Spalte"
 
 #. Label of the custom_condition (Check) field in DocType 'Insights Alert'
 #: insights/insights/doctype/insights_alert/insights_alert.json
@@ -729,11 +729,11 @@ msgstr "Dashboards"
 
 #: frontend/src2/dashboard/DashboardList.vue:93
 msgid "Dashboards shared with you will show up here."
-msgstr ""
+msgstr "Mit Ihnen geteilte Dashboards werden hier angezeigt."
 
 #: frontend/src2/dashboard/DashboardList.vue:83
 msgid "Dashboards you open will show up here."
-msgstr ""
+msgstr "Dashboards, die Sie öffnen, werden hier angezeigt."
 
 #. Label of the data_backup (JSON) field in DocType 'Insights Workbook'
 #: insights/insights/doctype/insights_workbook/insights_workbook.json
@@ -946,7 +946,7 @@ msgstr "Leer - Klicken Sie auf 'Filter hinzufügen', um einen Filter hinzuzufüg
 
 #: frontend/src2/workbook/WorkbookList.vue:160
 msgid "Empty Folder"
-msgstr ""
+msgstr "Leerer Ordner"
 
 #: frontend/src2/query/components/AlertSetupDialog.vue:123
 msgid "Enable Alert"
@@ -1023,11 +1023,11 @@ msgstr "Ausführen"
 
 #: frontend/src2/query/components/QueryToolbar.vue:68
 msgid "Execute ({0})"
-msgstr ""
+msgstr "Ausführen ({0})"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:80
 msgid "Execution Count"
-msgstr ""
+msgstr "Anzahl der Ausführungen"
 
 #. Option for the 'Status' (Select) field in DocType 'Insights Query'
 #: insights/insights/doctype/insights_query/insights_query.json
@@ -1092,7 +1092,7 @@ msgstr "Fehlgeschlagen"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:73
 msgid "Failed Syncs"
-msgstr ""
+msgstr "Fehlgeschlagene Synchronisierungen"
 
 #: frontend/src2/query/components/NativeQueryEditor.vue:55
 msgid "Failed to format SQL"
@@ -1139,7 +1139,7 @@ msgstr "Filter"
 
 #: frontend/src2/dashboard/DashboardFilterEditor.vue:226
 msgid "Filter Icon"
-msgstr ""
+msgstr "Filtersymbol"
 
 #: frontend/src2/query/components/AddOperationPopover.vue:44
 msgid "Filter Rows"
@@ -1171,11 +1171,11 @@ msgstr "Ordner und Element müssen zum selben Arbeitsbuch gehören"
 
 #: insights/api/workbooks.py:443 insights/api/workbooks.py:456
 msgid "Folder {0} does not exist"
-msgstr ""
+msgstr "Der Ordner {0} existiert nicht"
 
 #: insights/insights/doctype/insights_workbook_folder/insights_workbook_folder.py:40
 msgid "Folders can only be nested up to {0} levels deep"
-msgstr ""
+msgstr "Ordner können maximal {0} Ebenen tief verschachtelt werden"
 
 #: frontend/src2/dashboard/DashboardBuilder.vue:151
 msgid "Force Refresh"
@@ -1342,7 +1342,7 @@ msgstr "Inaktiv"
 #. Option for the 'Sync Mode' (Select) field in DocType 'Insights Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Incremental"
-msgstr ""
+msgstr "Inkrementell"
 
 #: frontend/src2/charts/components/MapChartConfigForm.vue:55
 msgid "India"
@@ -1451,7 +1451,7 @@ msgstr "Insights-Abfrageausführungsprotokoll"
 #. Name of a DocType
 #: insights/insights/doctype/insights_query_reference/insights_query_reference.json
 msgid "Insights Query Reference"
-msgstr ""
+msgstr "Insights-Abfragereferenz"
 
 #. Name of a DocType
 #: insights/insights/doctype/insights_query_result/insights_query_result.json
@@ -1569,7 +1569,7 @@ msgstr "Insights-Teammitglied"
 #: insights/insights/doctype/insights_workbook/insights_workbook.json
 #: insights/insights/doctype/insights_workbook_folder/insights_workbook_folder.json
 msgid "Insights User"
-msgstr ""
+msgstr "Insights Benutzer"
 
 #. Name of a DocType
 #: insights/insights/doctype/insights_user_invitation/insights_user_invitation.json
@@ -1611,7 +1611,7 @@ msgstr "Einladung gesendet"
 #: frontend/src2/settings/UsersSettings.vue:173
 #: frontend/src2/users/UserList.vue:84 frontend/src2/users/UserList.vue:175
 msgid "Invite User"
-msgstr ""
+msgstr "Benutzer einladen"
 
 #. Label of the invited_by (Link) field in DocType 'Insights User Invitation'
 #: insights/insights/doctype/insights_user_invitation/insights_user_invitation.json
@@ -1759,11 +1759,11 @@ msgstr "Letzte Ausführung"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:66
 msgid "Last Import Duration"
-msgstr ""
+msgstr "Dauer des letzten Imports"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:63
 msgid "Last Import Rows"
-msgstr ""
+msgstr "Zeilen des letzten Imports"
 
 #. Label of the last_log (Link) field in DocType 'Insights Table Import Job'
 #: insights/insights/doctype/insights_table_import_job/insights_table_import_job.json
@@ -1784,7 +1784,7 @@ msgstr "Letzter Status"
 #. Label of the last_sync_bookmark (Data) field in DocType 'Insights Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Last Sync Bookmark"
-msgstr ""
+msgstr "Lesezeichen der letzten Synchronisierung"
 
 #: frontend/src2/data_store/DataStoreList.vue:48
 msgid "Last Synced"
@@ -1800,7 +1800,7 @@ msgstr "Zuletzt synchronisiert am"
 #. Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Last synced cursor value (set automatically)"
-msgstr ""
+msgstr "Zuletzt synchronisierter Cursor-Wert (wird automatisch gesetzt)"
 
 #: frontend/src2/charts/components/DonutChartConfigForm.vue:59
 #: frontend/src2/charts/components/SankeyChartConfigForm.vue:70
@@ -1902,7 +1902,7 @@ msgstr ""
 
 #: frontend/src2/dashboard/DashboardList.vue:78
 msgid "Mark a dashboard as favorite to see it here."
-msgstr ""
+msgstr "Markieren Sie ein Dashboard als Favorit, um es hier zu sehen."
 
 #: insights/insights/doctype/insights_table_import_log/insights_table_import_log.js:7
 msgid "Mark as Failed"
@@ -1967,7 +1967,7 @@ msgstr "Monatlich"
 
 #: frontend/src2/workbook/WorkbookList.vue:250
 msgid "Move to folder"
-msgstr ""
+msgstr "In Ordner verschieben"
 
 #. Option for the 'Cardinality' (Select) field in DocType 'Insights Table Link'
 #: insights/insights/doctype/insights_table_link/insights_table_link.json
@@ -2028,7 +2028,7 @@ msgstr "Nein"
 
 #: frontend/src2/dashboard/DashboardList.vue:77
 msgid "No Favorites"
-msgstr ""
+msgstr "Keine Favoriten"
 
 #: frontend/src2/query/components/source_selector/WorkbookQueryList.vue:90
 msgid "No Queries Found"
@@ -2036,7 +2036,7 @@ msgstr "Keine Abfragen gefunden"
 
 #: frontend/src2/dashboard/DashboardList.vue:82
 msgid "No Recents"
-msgstr ""
+msgstr "Keine kürzlich aufgerufenen Elemente"
 
 #: frontend/src2/data_source/DataSourceTableList.vue:40
 #: frontend/src2/query/components/source_selector/DataSourceTableList.vue:58
@@ -2069,11 +2069,11 @@ msgstr "Keine Datenquellen."
 
 #: frontend/src2/dashboard/DashboardList.vue:98
 msgid "No folders or dashboards to display."
-msgstr ""
+msgstr "Keine Ordner oder Dashboards vorhanden."
 
 #: frontend/src2/workbook/WorkbookList.vue:162
 msgid "No folders or workbooks here."
-msgstr ""
+msgstr "Keine Ordner oder Arbeitsmappen vorhanden."
 
 #: frontend/src2/data_source/DataSourceTableList.vue:41
 msgid "No tables found for the selected data source."
@@ -2126,7 +2126,7 @@ msgstr "Notizbuch"
 #: frontend/src2/dashboard/DashboardList.vue:92
 #: frontend/src2/dashboard/DashboardList.vue:97
 msgid "Nothing here"
-msgstr ""
+msgstr "Hier ist nichts"
 
 #. Label of the old_name (Data) field in DocType 'Insights Chart v3'
 #. Label of the old_name (Data) field in DocType 'Insights Dashboard v3'
@@ -2135,7 +2135,7 @@ msgstr ""
 #: insights/insights/doctype/insights_dashboard_v3/insights_dashboard_v3.json
 #: insights/insights/doctype/insights_query_v3/insights_query_v3.json
 msgid "Old Name"
-msgstr ""
+msgstr "Alter Name"
 
 #. Label of the onboarding_complete (Check) field in DocType 'Insights
 #. Settings'
@@ -2145,7 +2145,7 @@ msgstr "Einrichtung abgeschlossen"
 
 #: insights/api/workbooks.py:367
 msgid "Only an Insights Admin can manage workbook folders"
-msgstr ""
+msgstr "Nur ein Insights Admin kann Arbeitsmappen-Ordner verwalten"
 
 #: frontend/src2/dashboard/Dashboard.vue:68
 #: frontend/src2/dashboard/DashboardList.vue:117
@@ -2155,7 +2155,7 @@ msgstr "Arbeitsbuch öffnen"
 #: frontend/src2/charts/components/ChartBuilderToolbar.vue:65
 #: frontend/src2/workbook/WorkbookNavbarActions.vue:79
 msgid "Open in Desk"
-msgstr ""
+msgstr "In Desk öffnen"
 
 #. Label of the operations (JSON) field in DocType 'Insights Query v3'
 #: insights/insights/doctype/insights_query_v3/insights_query_v3.json
@@ -2199,7 +2199,7 @@ msgstr "Besitzer"
 #. Folder'
 #: insights/insights/doctype/insights_workbook_folder/insights_workbook_folder.json
 msgid "Parent Folder"
-msgstr ""
+msgstr "Übergeordneter Ordner"
 
 #. Label of the parquet_file (Text) field in DocType 'Insights Table Import
 #. Log'
@@ -2303,7 +2303,7 @@ msgstr "Primärschlüssel"
 #. v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Primary Key Column"
-msgstr ""
+msgstr "Primärschlüsselspalte"
 
 #: frontend/src2/settings/Settings.vue:13
 msgid "Profile"
@@ -2351,7 +2351,7 @@ msgstr "Abfrage"
 
 #: frontend/src2/workbook/WorkbookLineageDialog.vue:149
 msgid "Query Lineage"
-msgstr ""
+msgstr "Abfrageherkunft"
 
 #. Label of the query_result_limit (Int) field in DocType 'Insights Settings'
 #: insights/insights/doctype/insights_settings/insights_settings.json
@@ -2370,7 +2370,7 @@ msgstr "Schnellaktionen"
 #. Option for the 'Type' (Select) field in DocType 'Insights Data Source v3'
 #: insights/insights/doctype/insights_data_source_v3/insights_data_source_v3.json
 msgid "REST API"
-msgstr ""
+msgstr "REST-API"
 
 #: frontend/src2/query/components/FormatRule.vue:478
 msgid "Ranking Condition"
@@ -2406,11 +2406,11 @@ msgstr "Referenz-Typ"
 #. Label of the ref_query (Link) field in DocType 'Insights Query Reference'
 #: insights/insights/doctype/insights_query_reference/insights_query_reference.json
 msgid "Referenced Query"
-msgstr ""
+msgstr "Referenzierte Abfrage"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:84
 msgid "Referencing Queries"
-msgstr ""
+msgstr "Referenzierende Abfragen"
 
 #: frontend/src2/dashboard/Dashboard.vue:51
 #: frontend/src2/data_source/DataSourceTableList.vue:43
@@ -2631,7 +2631,7 @@ msgstr "Nach Titel suchen"
 
 #: frontend/src2/workbook/WorkbookLineageDialog.vue:163
 msgid "Search nodes\\u2026"
-msgstr ""
+msgstr "Knoten suchen…"
 
 #. Label of the secrets (Table) field in DocType 'Insights Table Import Job'
 #: insights/insights/doctype/insights_table_import_job/insights_table_import_job.json
@@ -2684,7 +2684,7 @@ msgstr "Operation auswählen"
 
 #: frontend/src2/dashboard/DashboardFilterEditor.vue:255
 msgid "Select operator..."
-msgstr ""
+msgstr "Operator auswählen..."
 
 #: insights/insights/doctype/insights_alert/insights_alert.js:6
 msgid "Send Alert"
@@ -2763,7 +2763,7 @@ msgstr "Geteilt"
 
 #: frontend/src2/charts/components/FunnelChartConfigForm.vue:51
 msgid "Show Percentage"
-msgstr ""
+msgstr "Prozentsatz anzeigen"
 
 #: frontend/src2/query/components/AddOperationPopover.vue:39
 msgid "Show or hide columns from the table"
@@ -2799,19 +2799,19 @@ msgstr "Bestimmte Personen können ansehen"
 
 #: frontend/src2/query/components/AddOperationPopover.vue:75
 msgid "Spreading column values into separate columns"
-msgstr ""
+msgstr "Spaltenwerte auf separate Spalten verteilen"
 
 #. Description of the 'Primary Key Column' (Data) field in DocType 'Insights
 #. Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Stable key used to identify the latest version of each logical row during incremental upserts."
-msgstr ""
+msgstr "Stabiler Schlüssel zur Identifizierung der neuesten Version jeder logischen Zeile bei inkrementellen Upserts."
 
 #. Description of the 'Sync From' (Datetime) field in DocType 'Insights Table
 #. v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Start importing rows from this datetime onward (used on first sync only)"
-msgstr ""
+msgstr "Zeilen ab diesem Datum und dieser Uhrzeit importieren (wird nur bei der ersten Synchronisierung verwendet)"
 
 #. Option for the 'Status' (Select) field in DocType 'Insights Table Import'
 #: insights/insights/doctype/insights_table_import/insights_table_import.json
@@ -2839,7 +2839,7 @@ msgstr "Statistiken"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:91
 msgid "Statistics — {0}"
-msgstr ""
+msgstr "Statistiken – {0}"
 
 #. Label of the status (Select) field in DocType 'Insights Data Source'
 #. Label of the status (Select) field in DocType 'Insights Data Source v3'
@@ -2903,17 +2903,17 @@ msgstr "Synchronisieren"
 #. Label of the sync_from (Datetime) field in DocType 'Insights Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Sync From"
-msgstr ""
+msgstr "Synchronisieren ab"
 
 #. Label of the sync_mode (Select) field in DocType 'Insights Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Sync Mode"
-msgstr ""
+msgstr "Synchronisierungsmodus"
 
 #. Label of the sync_strategy (Select) field in DocType 'Insights Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Sync Strategy"
-msgstr ""
+msgstr "Synchronisierungsstrategie"
 
 #: frontend/src2/query/components/source_selector/DataSourceTableList.vue:59
 msgid "Sync tables from your data source to get started"
@@ -3003,7 +3003,7 @@ msgstr "Teammitglieder"
 #: frontend/src2/settings/PermissionsSettings.vue:45
 #: insights/insights/doctype/insights_team/insights_team.json
 msgid "Team Name"
-msgstr ""
+msgstr "Teamname"
 
 #. Label of the team_permissions (Table) field in DocType 'Insights Team'
 #: insights/insights/doctype/insights_team/insights_team.json
@@ -3035,7 +3035,7 @@ msgstr "Telegram-Chat-ID"
 #. v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Temporal column used to detect rows that changed since the last sync. Use <b>modified</b> for mutable tables and <b>creation</b> for append-only tables."
-msgstr ""
+msgstr "Zeitspalte, mit der Zeilen erkannt werden, die sich seit der letzten Synchronisierung geändert haben. Verwenden Sie <b>modified</b> für veränderbare Tabellen und <b>creation</b> für Tabellen, an die nur angehängt wird."
 
 #. Option for the 'Type' (Select) field in DocType 'Insights Table Column'
 #: insights/insights/doctype/insights_table_column/insights_table_column.json
@@ -3052,7 +3052,7 @@ msgstr "Dieses GJ"
 
 #: frontend/src2/query/components/ColumnFilterTypeDate.vue:55
 msgid "This Month"
-msgstr ""
+msgstr "Diesen Monat"
 
 #: frontend/src2/query/components/ColumnFilterTypeDate.vue:56
 msgid "This Quarter"
@@ -3068,11 +3068,11 @@ msgstr "Dieses Jahr"
 
 #: insights/insights/doctype/insights_dashboard_v3/insights_dashboard_v3.py:93
 msgid "This column is not available as a filter on this dashboard"
-msgstr ""
+msgstr "Diese Spalte ist auf diesem Dashboard nicht als Filter verfügbar"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:15
 msgid "This will delete all warehouse data for <b>{0}</b> and reset the sync bookmark. Are you sure?"
-msgstr ""
+msgstr "Dadurch werden alle Warehouse-Daten für <b>{0}</b> gelöscht und das Synchronisierungs-Lesezeichen zurückgesetzt. Sind Sie sicher?"
 
 #. Option for the 'Week Starts On' (Select) field in DocType 'Insights
 #. Settings'
@@ -3149,11 +3149,11 @@ msgstr "Obere N Werte"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:70
 msgid "Total Sync Time"
-msgstr ""
+msgstr "Gesamte Synchronisierungszeit"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:69
 msgid "Total Syncs"
-msgstr ""
+msgstr "Synchronisierungen gesamt"
 
 #. Label of the transform_tab (Tab Break) field in DocType 'Insights Query'
 #: insights/insights/doctype/insights_query/insights_query.json
@@ -3226,7 +3226,7 @@ msgstr "Tabellen aktualisieren"
 #. Option for the 'Sync Strategy' (Select) field in DocType 'Insights Table v3'
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.json
 msgid "Update or Insert"
-msgstr ""
+msgstr "Aktualisieren oder Einfügen"
 
 #: frontend/src2/data_source/DataSourceList.vue:76
 msgid "Upload CSV or Excel"
@@ -3234,7 +3234,7 @@ msgstr "CSV oder Excel hochladen"
 
 #: frontend/src2/data_source/UploadCSVFileDialog.vue:96
 msgid "Upload CSV/Excel/JSON File"
-msgstr ""
+msgstr "CSV-/Excel-/JSON-Datei hochladen"
 
 #: frontend/src2/data_source/UploadCSVFileDialog.vue:37
 msgid "Upload Failed"
@@ -3246,7 +3246,7 @@ msgstr "Laden Sie eine CSV- oder Excel-Datei hoch, um eine neue Datenquelle zu e
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:75
 msgid "Usage"
-msgstr ""
+msgstr "Nutzung"
 
 #: frontend/src2/query/components/AlertSetupDialog.vue:231
 msgid "Use Custom Condition"
@@ -3345,7 +3345,7 @@ msgstr "Vertikales kompaktes Layout"
 
 #: frontend/src2/workbook/WorkbookNavbarActions.vue:54
 msgid "View Lineage"
-msgstr ""
+msgstr "Herkunft anzeigen"
 
 #: frontend/src2/charts/components/ChartBuilderToolbar.vue:55
 #: frontend/src2/query/components/QueryToolbar.vue:40
@@ -3354,7 +3354,7 @@ msgstr "SQL anzeigen"
 
 #: insights/insights/doctype/insights_table_v3/insights_table_v3.js:22
 msgid "Warehouse data cleared"
-msgstr ""
+msgstr "Warehouse-Daten gelöscht"
 
 #. Option for the 'Week Starts On' (Select) field in DocType 'Insights
 #. Settings'
@@ -3424,7 +3424,7 @@ msgstr "Sie haben keine Berechtigung, dieses Arbeitsbuch zu teilen"
 
 #: frontend/src2/dashboard/DashboardList.vue:88
 msgid "You haven't created any dashboards yet."
-msgstr ""
+msgstr "Sie haben noch keine Dashboards erstellt."
 
 #: frontend/src2/home/HomeWorkbookList.vue:68
 msgid "Your workbooks will appear here. Create a new workbook to get started."
@@ -3491,7 +3491,7 @@ msgstr "z.B. john@example.com, henry@example.com"
 
 #: frontend/src2/workbook/WorkbookLineageDialog.vue:158
 msgid "edges"
-msgstr ""
+msgstr "Kanten"
 
 #: frontend/src2/query/components/FormatRule.vue:177
 msgid "ends with"
@@ -3567,7 +3567,7 @@ msgstr "kleiner oder gleich"
 
 #: frontend/src2/workbook/WorkbookLineageDialog.vue:157
 msgid "nodes"
-msgstr ""
+msgstr "Knoten"
 
 #: frontend/src2/query/components/FormatRule.vue:166
 msgid "not equals"
@@ -3583,7 +3583,7 @@ msgstr "abfrage"
 #: insights/insights/doctype/insights_chart_v3/insights_chart_v3.json
 #: insights/insights/doctype/insights_query_v3/insights_query_v3.json
 msgid "sort_order"
-msgstr ""
+msgstr "sortierreihenfolge"
 
 #: frontend/src2/query/components/FormatRule.vue:176
 msgid "starts with"
