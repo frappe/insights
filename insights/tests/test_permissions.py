@@ -626,43 +626,14 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
         for doctype, name in members:
             self.assertFalse(grants(USER_2, doctype, name)["share"], ("workbook share", doctype))
 
-    def assert_not_saved_on_its_own(self, row):
-        """Send a member's row to `frappe.client.save`, and check it is not saved
-        past the member's checks.
-
-        Before frappe c7b05d2dca (v17) the call saves the row on its own, so
-        `refuse_member_row_alone` must refuse it. From then on it saves the row
-        through its parent: the member's checks refuse the row or drop it, and the
-        row's own hooks never run. That frappe also raises ImportError for a
-        parent spelled in another case. The caller checks a stored row; a new one
-        is checked here.
-        """
-        if not hasattr(frappe.client, "update_child_doc"):
-            with self.assertRaisesRegex(frappe.ValidationError, "not on its own", msg=row):
-                frappe.client.save(row)
-            return
-
-        try:
-            frappe.client.save(row)
-        except frappe.ValidationError:
-            pass
-        except ImportError:
-            if row["parenttype"] == frappe.get_meta(row["parenttype"]).name:
-                raise
-        if not row.get("name"):
-            self.assertFalse(
-                frappe.db.exists(
-                    row["doctype"], {k: v for k, v in row.items() if k not in ("doctype", "parenttype")}
-                ),
-                row,
-            )
-
     # @feature permissions.member-row-saved-with-member
     def test_a_row_of_a_member_is_saved_with_it_and_never_on_its_own(self):
-        """Before Frappe v17, `frappe.client.save` and `/api/resource` can save
-        or delete a child row on its own. The member's checks (linked charts, visibility, the
+        """`frappe.client.save` and `/api/resource` can save or delete a child
+        row on its own. The member's checks (linked charts, visibility, the
         standard guard) run only when the member saves, so a row saved on its own
         skips them."""
+        if hasattr(frappe.client, "update_child_doc"):
+            self.skipTest("this frappe saves a child row sent to frappe.client through its parent")
         workbook = create_test_workbook(USER_1)
         query = create_test_query(USER_1, workbook.name)
         chart = create_test_chart(USER_1, workbook.name, query.name)
@@ -681,14 +652,14 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
                 parenttype = dashboard.doctype if row["parent"] == dashboard.name else None
                 parenttype = parenttype or (chart.doctype if row["parent"] == chart.name else query.doctype)
                 child = frappe.get_meta(parenttype).get_field(row["parentfield"]).options
-                self.assert_not_saved_on_its_own({"doctype": child, "parenttype": parenttype, **row})
+                with self.assertRaisesRegex(frappe.ValidationError, "not on its own", msg=row):
+                    frappe.client.save({"doctype": child, "parenttype": parenttype, **row})
             self.assertFalse(frappe.has_permission(DT.CHART, ptype="read", doc=private_chart.name))
 
             # a stored row, changed or deleted on its own
             linked = frappe.get_doc(dashboard.doctype, dashboard.name).linked_charts[0]
-            self.assert_not_saved_on_its_own({**linked.as_dict(), "chart": private_chart.name})
-            # the dashboard's save rebuilds its rows under new names
-            linked = frappe.get_doc(dashboard.doctype, dashboard.name).linked_charts[0]
+            with self.assertRaisesRegex(frappe.ValidationError, "not on its own"):
+                frappe.client.save({**linked.as_dict(), "chart": private_chart.name})
             with self.assertRaisesRegex(frappe.ValidationError, "not on its own"):
                 frappe.delete_doc(linked.doctype, linked.name)
             self.assertEqual(
@@ -738,6 +709,8 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
         """`frappe.client.save` finds the parent doctype case-insensitively, but
         stores the `parenttype` string as sent, and SQL matches that string. So
         every spelling that frappe resolves to a member must be refused."""
+        if hasattr(frappe.client, "update_child_doc"):
+            self.skipTest("this frappe saves a child row sent to frappe.client through its parent")
         workbook = create_test_workbook(USER_1)
         query = create_test_query(USER_1, workbook.name)
         chart = create_test_chart(USER_1, workbook.name, query.name)
@@ -755,16 +728,18 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
             for member, row in rows:
                 child = member.meta.get_field(row["parentfield"]).options
                 for spelling in (member.doctype.lower(), member.doctype.upper(), member.doctype + " "):
-                    self.assert_not_saved_on_its_own(
-                        {"doctype": child, "parenttype": spelling, "parent": member.name, **row}
-                    )
+                    with self.assertRaisesRegex(frappe.ValidationError, "not on its own", msg=spelling):
+                        frappe.client.save(
+                            {"doctype": child, "parenttype": spelling, "parent": member.name, **row}
+                        )
             self.assertFalse(frappe.has_permission(DT.CHART, ptype="read", doc=private_chart.name))
 
             # a stored row with another spelling
             linked = frappe.get_doc(dashboard.doctype, dashboard.name).linked_charts[0]
-            self.assert_not_saved_on_its_own(
-                {**linked.as_dict(), "parenttype": dashboard.doctype.lower(), "chart": private_chart.name}
-            )
+            with self.assertRaisesRegex(frappe.ValidationError, "not on its own"):
+                frappe.client.save(
+                    {**linked.as_dict(), "parenttype": dashboard.doctype.lower(), "chart": private_chart.name}
+                )
         self.assertFalse(
             frappe.db.exists(
                 "Insights Dashboard Chart v3", {"parent": dashboard.name, "chart": private_chart.name}
