@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import chardet
 import frappe
 from frappe.model.base_document import BaseDocument
+from frappe.query_builder.functions import Cast_
 from frappe.website.page_renderers.template_page import TemplatePage
 
 from insights.compat import ServiceUnavailableError
@@ -99,6 +100,23 @@ def deep_convert_dict_to_dict(d):
         return new_list
 
     return d
+
+
+def json_like(column, pattern: str):
+    """`column LIKE pattern` for a JSON column.
+
+    PostgreSQL has no LIKE on `json`, so the column is matched as text. Frappe filters cast it
+    only from frappe#42794 on, so a JSON column is filtered with this and `frappe.qb`. The match
+    is case-sensitive on both databases, as MariaDB's JSON collation is binary.
+    """
+    return Cast_(column, "varchar").like(pattern)
+
+
+def json_text(value) -> str:
+    """A JSON column's value as text. PostgreSQL's driver returns a `json` column parsed."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else frappe.as_json(value)
 
 
 def full_names(users) -> dict[str, str]:
