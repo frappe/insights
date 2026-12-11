@@ -61,6 +61,7 @@ from insights.insights.doctype.insights_team.insights_team import (
     is_admin,
 )
 from insights.preview_key import preview_user_for
+from insights.utils import json_like
 
 PERMISSION_DOCTYPES = [
     "Insights Data Source v3",
@@ -827,15 +828,20 @@ class InsightsPermissions:
         if cached is not None:
             return cached
 
-        filters = {"operations": ("like", "%query_name%")}
+        Query = frappe.qb.DocType("Insights Query v3")
+        query = (
+            frappe.qb.from_(Query)
+            .select(Query.name, Query.operations)
+            .where(json_like(Query.operations, "%query_name%"))
+        )
         if workbook:
-            filters["workbook"] = workbook
+            query = query.where(Query.workbook == workbook)
 
         sources = {}
-        for row in frappe.get_all("Insights Query v3", filters=filters, fields=["name", "operations"]):
-            referenced = referenced_queries(row.operations)
+        for name, operations in query.run():
+            referenced = referenced_queries(operations)
             if referenced:
-                sources[row.name] = referenced
+                sources[name] = referenced
 
         reachable = set()
         if sources:
