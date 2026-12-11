@@ -628,8 +628,8 @@ class TestInsightsPermissions(InsightsIntegrationTestCase):
 
     # @feature permissions.member-row-saved-with-member
     def test_a_row_of_a_member_is_saved_with_it_and_never_on_its_own(self):
-        """`frappe.client.save` and `/api/resource` can save or delete a child
-        row on its own. The member's checks (linked charts, visibility, the
+        """Before Frappe v17, `frappe.client.save` and `/api/resource` can save
+        or delete a child row on its own. The member's checks (linked charts, visibility, the
         standard guard) run only when the member saves, so a row saved on its own
         skips them."""
         if hasattr(frappe.client, "update_child_doc"):
