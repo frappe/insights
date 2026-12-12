@@ -1,6 +1,6 @@
 ---
 name: frappe-insights
-description: Create, read, update and delete Frappe Insights workbooks — queries, charts and dashboards — on a Frappe site. Use when the user asks for an Insights workbook, query, chart or dashboard, or wants an existing one changed, explained or deleted, when the site runs Insights v3.50 or later.
+description: Create, read, update, explain and delete Frappe Insights workbooks, queries, charts and dashboards on a Frappe site. Use when the site runs Insights v3.50 or later.
 ---
 
 # Frappe Insights
