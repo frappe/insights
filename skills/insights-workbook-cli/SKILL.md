@@ -1,7 +1,7 @@
 ---
 name: insights-workbook-cli
 version: 3
-description: Deprecated, use the frappe-insights skill instead. Create, read, update and delete Frappe Insights workbooks — queries, charts and dashboards — on a stock Insights v3.50 or later site through the frappectl CLI. Use when the user asks for an Insights workbook, query, chart or dashboard, or wants an existing one changed, explained or deleted.
+description: Deprecated. Use the frappe-insights skill for Frappe Insights workbooks, queries, charts and dashboards.
 ---
 
 # Insights workbooks over frappectl
