@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, LoadingIndicator } from 'frappe-ui'
+import { Button } from 'frappe-ui'
 import {
 	deltaDirection,
 	deltaTone,
@@ -54,6 +54,7 @@ import { RESULT_GRID_HOST } from './result_pane/result_grid'
 import { useTableNumberFormats } from './table_number_formats'
 import DataTableColumn from './DataTableColumn.vue'
 import DataTableFooter from './DataTableFooter.vue'
+import LoadingOverlay from './LoadingOverlay.vue'
 import TableChange, { type CellChange } from './TableChange.vue'
 
 const props = defineProps<{
@@ -1060,10 +1061,5 @@ function toggleNewColumn() {
 		</div>
 	</div>
 
-	<div
-		v-if="props.loading && !props.filtering"
-		class="absolute inset-0 flex items-center justify-center rounded-4 bg-surface-base/30 backdrop-blur-sm"
-	>
-		<LoadingIndicator class="h-5 w-5 text-ink-gray-4" />
-	</div>
+	<LoadingOverlay v-if="props.loading && !props.filtering" />
 </template>
