@@ -162,11 +162,15 @@ const cardInset =
 	'calc(var(--chart-card-inset-top, 0px) * -1) calc(var(--chart-card-inset, 0px) * -1) calc(var(--chart-card-inset-bottom, 0px) * -1)'
 const veiled = ref(false)
 let veilTimer: ReturnType<typeof setTimeout> | undefined
-watch(reloading, (running) => {
-	clearTimeout(veilTimer)
-	if (running) veilTimer = setTimeout(() => (veiled.value = true), VEIL_DELAY_MS)
-	else veiled.value = false
-})
+watch(
+	reloading,
+	(running) => {
+		clearTimeout(veilTimer)
+		if (running) veilTimer = setTimeout(() => (veiled.value = true), VEIL_DELAY_MS)
+		else veiled.value = false
+	},
+	{ immediate: true },
+)
 // a card unmounted mid-reload leaves a timer that writes to a component that is
 // no longer there
 onBeforeUnmount(() => clearTimeout(veilTimer))

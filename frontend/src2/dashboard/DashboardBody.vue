@@ -103,7 +103,7 @@ const noAccessTitle = __("You don't have access to this dashboard")
 			:title="__('Could not load the dashboard. Refresh to try again.')"
 		/>
 
-		<div v-else-if="dashboard.loading" class="flex-1 p-4">
+		<div v-else-if="dashboard.loading" class="flex-1 p-4" aria-busy="true">
 			<Skeleton class="h-8 w-64 rounded-4" />
 		</div>
 

@@ -10,7 +10,7 @@ const props = defineProps<{ label?: string }>()
 
 <template>
 	<div
-		class="absolute inset-0 z-20 flex items-center justify-center rounded-[inherit] bg-surface-base/50"
+		class="absolute inset-0 z-20 flex items-center justify-center rounded-4 bg-surface-base/50"
 	>
 		<LoadingIndicator size="lg" class="text-ink-gray-4" :label="props.label ?? __('Loading')" />
 	</div>
