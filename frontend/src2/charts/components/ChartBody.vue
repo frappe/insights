@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, LoadingIndicator } from 'frappe-ui'
+import { Button } from 'frappe-ui'
 import { ChartContainer, useChartTokens } from 'frappe-ui/charts'
 import { InfoIcon, RefreshCcw } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
@@ -20,6 +20,7 @@ import ChartSectionEmptySvg from './ChartSectionEmptySvg.vue'
 import ScopeMark from './ScopeMark.vue'
 import TitleMark from './TitleMark.vue'
 import ChartStateMessage from './ChartStateMessage.vue'
+import LoadingOverlay from '../../components/LoadingOverlay.vue'
 import { closeReadingsOnTouchOutside } from './reading'
 
 // The chart itself: the type it is, the data it has, and every state in between.
@@ -157,13 +158,19 @@ const filler = computed(() => {
 const hasRows = computed(() => Boolean(result.value.rows?.length))
 const reloading = computed(() => props.chart.executing && hasRows.value)
 const VEIL_DELAY_MS = 300
+const cardInset =
+	'calc(var(--chart-card-inset-top, 0px) * -1) calc(var(--chart-card-inset, 0px) * -1) calc(var(--chart-card-inset-bottom, 0px) * -1)'
 const veiled = ref(false)
 let veilTimer: ReturnType<typeof setTimeout> | undefined
-watch(reloading, (running) => {
-	clearTimeout(veilTimer)
-	if (running) veilTimer = setTimeout(() => (veiled.value = true), VEIL_DELAY_MS)
-	else veiled.value = false
-})
+watch(
+	reloading,
+	(running) => {
+		clearTimeout(veilTimer)
+		if (running) veilTimer = setTimeout(() => (veiled.value = true), VEIL_DELAY_MS)
+		else veiled.value = false
+	},
+	{ immediate: true },
+)
 // a card unmounted mid-reload leaves a timer that writes to a component that is
 // no longer there
 onBeforeUnmount(() => clearTimeout(veilTimer))
@@ -446,14 +453,8 @@ function reportSegment(target: DrillDownTarget) {
 		</ChartContainer>
 
 		<!-- The data table's veil, over the whole card: the body does not know
-		     where a filler keeps its plot. -->
-		<div
-			v-if="veiled"
-			class="absolute inset-0 flex items-center justify-center rounded-4 bg-surface-base/30 backdrop-blur-sm"
-			role="status"
-		>
-			<span class="sr-only">{{ __('Loading chart') }}</span>
-			<LoadingIndicator class="h-5 w-5 text-ink-gray-4" />
-		</div>
+		     where a filler keeps its plot, and a table bleeds into the card's
+		     padding, so the veil reaches out by that padding. -->
+		<LoadingOverlay v-if="veiled" :label="__('Loading chart')" :style="{ inset: cardInset }" />
 	</div>
 </template>

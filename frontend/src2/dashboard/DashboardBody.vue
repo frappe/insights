@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button } from 'frappe-ui'
+import { Button, Skeleton } from 'frappe-ui'
 import { computed, ref, type Component } from 'vue'
 import { downloadImage } from '../helpers'
 import { resolveHref } from '../helpers/navigation'
@@ -103,8 +103,8 @@ const noAccessTitle = __("You don't have access to this dashboard")
 			:title="__('Could not load the dashboard. Refresh to try again.')"
 		/>
 
-		<div v-else-if="dashboard.loading" class="flex-1 p-4">
-			<div class="h-8 w-64 animate-pulse rounded-4 bg-surface-gray-2" />
+		<div v-else-if="dashboard.loading" class="flex-1 p-4" aria-busy="true">
+			<Skeleton class="h-8 w-64 rounded-4" />
 		</div>
 
 		<!-- The only scroller on the page. An empty dashboard keeps it, because a

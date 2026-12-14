@@ -1,9 +1,17 @@
-<script setup lang="ts"></script>
+<script setup lang="ts">
+import { LoadingIndicator } from 'frappe-ui'
+import { __ } from '../translation'
+
+// Dims what is under it and never blurs it: a reload keeps the old content
+// readable. z-20 lifts it over a DataTable's sticky header (z-10) and row
+// numbers (z-[1]), which would otherwise show through.
+const props = defineProps<{ label?: string }>()
+</script>
 
 <template>
 	<div
-		class="absolute top-0 z-50 left-0 flex h-full w-full items-center justify-center rounded-4 bg-surface-gray-1/30 backdrop-blur-sm"
+		class="absolute inset-0 z-20 flex items-center justify-center rounded-4 bg-surface-base/50"
 	>
-		<LoadingIndicator class="h-8 w-8 text-ink-gray-6" />
+		<LoadingIndicator size="lg" class="text-ink-gray-4" :label="props.label ?? __('Loading')" />
 	</div>
 </template>
