@@ -67,9 +67,10 @@ IMPORT_TIMEOUT = 30 * 60
 # large ones, so a chunk is no smaller than MIN_CHUNK_MEMORY (MB).
 CHUNKS_PER_BATCH = 10
 MIN_CHUNK_MEMORY = 8
-# ibis backends whose `to_pyarrow` is `to_pyarrow_batches` read whole, so a batch
-# can be streamed with the same types. PostgreSQL reads through a server-side cursor.
-STREAMING_BACKENDS = ("postgres", "mssql")
+# ibis backends whose `to_pyarrow_batches` streams rows with the types `to_pyarrow`
+# gives, since their `to_pyarrow` reads it whole. SQLite's reads the whole result
+# anyway, and DuckDB's and BigQuery's convert types apart from `to_pyarrow`.
+STREAMING_BACKENDS = ("postgres", "mssql", "clickhouse")
 # DuckDB's memory runs past its limit, by about 85 MB and a buffer per thread
 # and column: committing 46 columns at a 1 GB limit took 1.1 GB with two threads
 # and 1.6 GB with eight, and 304 columns fit 341 MB only with one thread. So a
