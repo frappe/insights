@@ -254,6 +254,224 @@ class TestIbisPivotWider(IbisQueryBuilderTestCase):
         )
 
 
+# Small enough to work every total below out by hand. Orders 4 and 8 have no
+# amount, 6 and 7 no region, 7 and 8 no date. The first two dates are the Sunday
+# and the Monday of one week's end, before a year's.
+ORDER_COLUMNS = ("id", "customer", "region", "status", "amount", "day")
+ORDERS = (
+    (1, "ann", "north", "Open", 10, "2025-12-28"),
+    (2, "ann", "north", "Closed", 20, "2025-12-29"),
+    (3, "bob", "south", "Open", 30, "2026-01-04"),
+    (4, "bob", "south", None, None, "2026-01-05"),
+    (5, "cat", "south", "Open", 40, "2026-03-31"),
+    (6, "cat", None, "Closed", 5, "2026-04-01"),
+    (7, "dan", None, "Closed", 7, None),
+    (8, "eve", "west", "Open", None, None),
+)
+
+
+class TestIbisHandComputedValues(IbisQueryBuilderTestCase):
+    """Operations over `ORDERS`, each expected value worked out by hand and not read off a run."""
+
+    def source(self, columns, rows):
+        records = [dict(zip(columns, row, strict=True)) for row in rows]
+        return {"type": "code", "code": f"results = {records}"}
+
+    def rows(self, *operations):
+        """The result as plain rows, a missing value as None."""
+        day = {"type": "cast", "column": {"type": "column", "column_name": "day"}, "data_type": "Date"}
+        query = self.build_query([self.source(ORDER_COLUMNS, ORDERS), day, *operations])
+        return [
+            {key: None if pd.isna(value) else value for key, value in row.items()}
+            for row in query.execute().to_dict("records")
+        ]
+
+    def summarize(self, measures, dimension):
+        return {"type": "summarize", "measures": measures, "dimensions": [dimension]}
+
+    def by_region(self, measures):
+        region = {"column_name": "region", "data_type": "String", "dimension_name": "region"}
+        return {row.pop("region"): row for row in self.rows(self.summarize(measures, region))}
+
+    def saved_query(self, columns, rows):
+        workbook = frappe.get_doc(doctype="Insights Workbook", title="Hand Computed").insert()
+        query = frappe.get_doc(
+            doctype="Insights Query v3",
+            title="Hand Computed",
+            workbook=workbook.name,
+            operations=frappe.as_json([self.source(columns, rows)]),
+        ).insert()
+        return {"type": "query", "query_name": query.name}
+
+    # @feature query.summarize query.summarize-aggregations
+    def test_an_aggregation_leaves_a_missing_value_out_of_its_group(self):
+        measures = [
+            {"measure_name": aggregation, "column_name": "amount", "aggregation": aggregation}
+            for aggregation in ("count", "sum", "avg", "min", "max")
+        ]
+        measures.append(
+            {"measure_name": "customers", "column_name": "customer", "aggregation": "count_distinct"}
+        )
+        measures.append({"measure_name": "orders", "column_name": "count", "aggregation": "count"})
+
+        self.assertEqual(
+            self.by_region(measures),
+            {
+                "north": dict(count=2, sum=30, avg=15, min=10, max=20, customers=1, orders=2),
+                # 70 over the two orders with an amount, not over all three
+                "south": dict(count=2, sum=70, avg=35, min=30, max=40, customers=2, orders=3),
+                None: dict(count=2, sum=12, avg=6, min=5, max=7, customers=2, orders=2),
+                # no amount at all is no total, not a total of zero
+                "west": dict(count=0, sum=None, avg=None, min=None, max=None, customers=1, orders=1),
+            },
+        )
+
+    # @feature query.summarize-aggregations
+    def test_a_conditional_measure_reads_only_the_rows_its_condition_keeps(self):
+        expressions = {
+            "open": "count_if(status == 'Open')",
+            "open_amount": "sum_if(status == 'Open', amount)",
+            "open_customers": "distinct_count_if(status == 'Open', customer)",
+            "closed_mean": "avg(amount, status == 'Closed')",
+        }
+        measures = [
+            {
+                "measure_name": name,
+                "data_type": "Decimal",
+                "expression": {"type": "expression", "expression": expression},
+            }
+            for name, expression in expressions.items()
+        ]
+
+        self.assertEqual(
+            self.by_region(measures),
+            {
+                "north": dict(open=1, open_amount=10, open_customers=1, closed_mean=20),
+                "south": dict(open=2, open_amount=70, open_customers=2, closed_mean=None),
+                None: dict(open=0, open_amount=None, open_customers=0, closed_mean=6),
+                "west": dict(open=1, open_amount=None, open_customers=1, closed_mean=None),
+            },
+        )
+
+    # @feature query.summarize-grain settings.week-start
+    def test_a_date_dimension_totals_each_calendar_period_under_its_first_day(self):
+        cases = (
+            ("month", "Monday", {"2025-12-01": 30, "2026-01-01": 30, "2026-03-01": 40, "2026-04-01": 5}),
+            ("quarter", "Monday", {"2025-10-01": 30, "2026-01-01": 70, "2026-04-01": 5}),
+            ("year", "Monday", {"2025-01-01": 30, "2026-01-01": 75}),
+            # 28 December is a Sunday: it ends a week that starts on Monday and
+            # opens one that starts on Sunday. The week of 5 January holds order 4 alone
+            (
+                "week",
+                "Monday",
+                {"2025-12-22": 10, "2025-12-29": 50, "2026-01-05": None, "2026-03-30": 45},
+            ),
+            ("week", "Sunday", {"2025-12-28": 30, "2026-01-04": 30, "2026-03-29": 45}),
+        )
+        amount = {"measure_name": "amount", "column_name": "amount", "aggregation": "sum"}
+        for grain, week_start, totals in cases:
+            day = {"column_name": "day", "data_type": "Date", "dimension_name": "day", "granularity": grain}
+            with (
+                self.subTest(grain=grain, week_start=week_start),
+                self.change_settings("Insights Settings", week_starts_on=week_start),
+            ):
+                rows = self.rows(self.summarize([amount], day))
+                self.assertEqual(
+                    {row["day"] and str(row["day"])[:10]: row["amount"] for row in rows},
+                    # orders 7 and 8 have no date, and keep a total of their own
+                    {**totals, None: 7},
+                )
+
+    # @feature query.filter
+    def test_a_rule_on_text_or_a_number_keeps_the_orders_it_names(self):
+        cases = (
+            ("region", "=", "south", [3, 4, 5]),
+            # an order with no region matches no rule but `is_not_set`
+            ("region", "!=", "north", [3, 4, 5, 8]),
+            ("region", "in", ["north", "west"], [1, 2, 8]),
+            ("region", "not_in", ["north", "west"], [3, 4, 5]),
+            ("region", "contains", "ou", [3, 4, 5]),
+            ("region", "not_contains", "ou", [1, 2, 8]),
+            # "west" holds an s too, and "north" a t
+            ("region", "starts_with", "s", [3, 4, 5]),
+            ("region", "ends_with", "t", [8]),
+            ("region", "is_set", None, [1, 2, 3, 4, 5, 8]),
+            ("region", "is_not_set", None, [6, 7]),
+            ("amount", ">", 20, [3, 5]),
+            ("amount", ">=", 20, [2, 3, 5]),
+            ("amount", "<", 10, [6, 7]),
+            ("amount", "<=", 10, [1, 6, 7]),
+            ("amount", "!=", 10, [2, 3, 5, 6, 7]),
+            ("amount", "between", [7, 20], [1, 2, 7]),
+        )
+        for column_name, operator, value, kept in cases:
+            with self.subTest(column=column_name, operator=operator):
+                rule = {
+                    "type": "filter",
+                    "column": {"type": "column", "column_name": column_name},
+                    "operator": operator,
+                    "value": value,
+                }
+                self.assertEqual(sorted(row["id"] for row in self.rows(rule)), kept)
+
+    # @feature query.join query.join-type
+    def test_a_join_repeats_an_order_per_match_and_keeps_the_unmatched_side_its_type_names(self):
+        # bob has two tiers, zoe has no order, and cat, dan and eve have no tier
+        tiers = self.saved_query(
+            ("name", "tier"), [("ann", "gold"), ("bob", "gold"), ("bob", "silver"), ("zoe", "new")]
+        )
+        matched = {(1, "gold"), (2, "gold"), (3, "gold"), (3, "silver"), (4, "gold"), (4, "silver")}
+        no_tier = {(5, None), (6, None), (7, None), (8, None)}
+        no_order = {(None, "new")}
+        for join_type, expected in {
+            "inner": matched,
+            "left": matched | no_tier,
+            "right": matched | no_order,
+            "full": matched | no_tier | no_order,
+        }.items():
+            with self.subTest(join_type=join_type):
+                rows = self.rows(
+                    {
+                        "type": "join",
+                        "join_type": join_type,
+                        "table": tiers,
+                        "select_columns": [{"type": "column", "column_name": "tier"}],
+                        "join_condition": {
+                            "left_column": {"type": "column", "column_name": "customer"},
+                            "right_column": {"type": "column", "column_name": "name"},
+                        },
+                    }
+                )
+                self.assertCountEqual([(row["id"], row["tier"]) for row in rows], expected)
+
+    # @feature query.pivot-wider
+    def test_a_pivot_fills_the_cell_of_each_row_and_split_value_and_leaves_an_empty_cell_blank(self):
+        def pivot(aggregation):
+            rows = self.rows(
+                {
+                    "type": "pivot_wider",
+                    "rows": [{"column_name": "region", "data_type": "String", "dimension_name": "region"}],
+                    "columns": [{"column_name": "status", "data_type": "String", "dimension_name": "status"}],
+                    "values": [
+                        {"measure_name": "amount", "column_name": "amount", "aggregation": aggregation}
+                    ],
+                }
+            )
+            return {row.pop("region"): row for row in rows}
+
+        for aggregation, south_open, no_region_closed in (("sum", 70, 12), ("avg", 35, 6)):
+            with self.subTest(aggregation=aggregation):
+                self.assertEqual(
+                    pivot(aggregation),
+                    {
+                        "north": {"Open": 10, "Closed": 20, "null": None},
+                        "south": {"Open": south_open, "Closed": None, "null": None},
+                        None: {"Open": None, "Closed": no_region_closed, "null": None},
+                        "west": {"Open": None, "Closed": None, "null": None},
+                    },
+                )
+
+
 class TestIbisWindowedNumberCard(IbisQueryBuilderTestCase):
     """The span a number card derives, executed.
 
