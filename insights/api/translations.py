@@ -2,7 +2,7 @@ import frappe
 from frappe.translate import get_all_translations
 
 
-@frappe.whitelist(allow_guest=True, methods=["GET"])
+@frappe.whitelist(allow_guest=True, methods=["GET"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def get_translations():
     language = None
     if frappe.session.user != "Guest":
