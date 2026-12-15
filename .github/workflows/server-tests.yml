@@ -89,6 +89,19 @@ jobs:
           --health-interval=5s
           --health-timeout=2s
           --health-retries=10
+      postgres:
+        # a source to import from: test_warehouse reads it through insights_test_postgres
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: insights_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=2s
+          --health-retries=10
 
     steps:
       - name: Clone
@@ -187,6 +200,7 @@ jobs:
         working-directory: ${{ env.BENCH_PATH }}
         run: |
           pilot frappe --site "$SITE_NAME" set-config allow_tests 1 --parse
+          pilot frappe --site "$SITE_NAME" set-config insights_test_postgres "postgresql://postgres:root@127.0.0.1:5432/insights_test"
           env/bin/python apps/insights/.github/helpers/run_backend_tests.py --site "$SITE_NAME"
         env:
           TYPE: server
