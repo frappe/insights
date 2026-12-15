@@ -1503,25 +1503,33 @@ class TestUUIDNameImport(InsightsIntegrationTestCase):
         self.assert_stored_as_source()
 
 
+# CI always has one, so there it errors rather than skips
 @unittest.skipUnless(
-    frappe.conf.get(TEST_POSTGRES), f"set {TEST_POSTGRES} to a PostgreSQL connection string to run"
+    frappe.conf.get(TEST_POSTGRES) or os.environ.get("CI"),
+    f"set {TEST_POSTGRES} to a PostgreSQL connection string to run",
 )
 class TestPostgresUUIDImport(InsightsIntegrationTestCase):
     """A PostgreSQL table with a `uuid` column imports to the data store with its values as text."""
 
     TABLE = "insights_test_uuid_rows"
+    TITLE = "Test PostgreSQL UUID"
 
     @classmethod
     def before_class(cls):
         cls.source = psycopg.connect(frappe.conf.get(TEST_POSTGRES), autocommit=True)
+        cls.addClassCleanup(cls.source.close)
+        cls.addClassCleanup(cls.source.execute, f"DROP TABLE IF EXISTS {cls.TABLE}")
         cls.source.execute(f"DROP TABLE IF EXISTS {cls.TABLE}")
         cls.source.execute(
             f"CREATE TABLE {cls.TABLE} (id uuid PRIMARY KEY, title text, modified timestamp NOT NULL)"
         )
+        cls.addClassCleanup(cls.delete_data_source)
+        # a run that stopped before its cleanup left one behind
+        cls.delete_data_source()
         doc = frappe.get_doc(
             {
                 "doctype": "Insights Data Source v3",
-                "title": "Test PostgreSQL UUID",
+                "title": cls.TITLE,
                 "database_type": "PostgreSQL",
                 "connection_string": frappe.conf.get(TEST_POSTGRES),
             }
@@ -1531,12 +1539,11 @@ class TestPostgresUUIDImport(InsightsIntegrationTestCase):
         frappe.db.commit()  # nosemgrep - the import reads the source and its settings on their own connections
 
     @classmethod
-    def after_class(cls):
-        cls.source.execute(f"DROP TABLE IF EXISTS {cls.TABLE}")
-        cls.source.close()
-        frappe.db.delete("Insights Table Import Log", {"data_source": cls.data_source})
-        frappe.db.delete("Insights Table v3", {"data_source": cls.data_source})
-        frappe.delete_doc("Insights Data Source v3", cls.data_source, force=True, ignore_permissions=True)
+    def delete_data_source(cls):
+        for name in frappe.get_all("Insights Data Source v3", {"title": cls.TITLE}, pluck="name"):
+            frappe.db.delete("Insights Table Import Log", {"data_source": name})
+            frappe.db.delete("Insights Table v3", {"data_source": name})
+            frappe.delete_doc("Insights Data Source v3", name, force=True, ignore_permissions=True)
         frappe.db.commit()  # nosemgrep - the import commits its logs, so undoing them must commit too
 
     def before_test(self):
@@ -1562,9 +1569,9 @@ class TestPostgresUUIDImport(InsightsIntegrationTestCase):
         source = self.source.execute(f"SELECT id::text, title FROM {self.TABLE} ORDER BY 1").fetchall()
         db = open_local_duckdb(self.path)
         try:
-            stored = db.raw_sql(
-                f"SELECT id::VARCHAR, title FROM {get_warehouse_schema_name(self.data_source)}.{self.TABLE} ORDER BY 1"
-            ).fetchall()
+            schema = get_warehouse_schema_name(self.data_source)
+            self.assertTrue(db.table(self.TABLE, database=schema).schema()["id"].is_uuid())
+            stored = db.raw_sql(f"SELECT id::VARCHAR, title FROM {schema}.{self.TABLE} ORDER BY 1").fetchall()
         finally:
             db.disconnect()
         self.assertEqual(stored, source)
@@ -1585,7 +1592,6 @@ class TestPostgresUUIDImport(InsightsIntegrationTestCase):
                 "sync_strategy": "Update or Insert",
                 "sync_cursor_column": "modified",
                 "sync_primary_key_column": "id",
-                "last_sync_bookmark": "2026-02-01 10:00:00",
             },
         )
         self.source.execute(
