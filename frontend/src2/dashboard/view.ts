@@ -256,7 +256,8 @@ export type DashboardAction = ActionShape<`lucide-${string}`>
  */
 export type HostAction = ActionShape<string>
 
-type ActionShape<Icon extends string> = { label: string; icon?: Icon } & (
+// a `pinned` action is a button of its own in the header, never a row of its menu
+type ActionShape<Icon extends string> = { label: string; icon?: Icon; pinned?: boolean } & (
 	| { onClick: () => void }
 	| { href: string }
 )
@@ -335,6 +336,11 @@ export type DashboardView = {
 	filtered: (chart: string) => boolean
 	// take every filter that `filtered` counts back to its default
 	resetCardFilters: (chart: string) => void
+	// how many dashboard filters are off their default and card filters are set, so
+	// a page can say that its rows are narrowed
+	changedFilters: number
+	// take every filter that `changedFilters` counts back to its default
+	resetFilters: () => void
 	// Keyed by chart, not by cell. Several cells can show one chart (a Number
 	// chart has one cell per reading), and they share one read.
 	chartView: (chart: string) => ChartRead | undefined
@@ -603,6 +609,14 @@ function makeDashboardPage(
 		rerun()
 	}
 
+	function resetFilters() {
+		const moved = filtersOffDefault(state.items, state.filters, state.defaults)
+		state.filters = withDefaults(state.filters, state.defaults, moved)
+		state.cardFilters = {}
+		forgetFilters(state.name, moved)
+		rerun()
+	}
+
 	function open() {
 		if (stopped) {
 			stopped = false
@@ -710,6 +724,12 @@ function makeDashboardPage(
 			call('insights.api.view.get_card_range', { dashboard: state.name, chart, column }),
 		filtered,
 		resetCardFilters,
+		changedFilters: computed(
+			() =>
+				filtersOffDefault(state.items, state.filters, state.defaults).length +
+				Object.values(state.cardFilters).flat().length,
+		),
+		resetFilters,
 		chartView: (chart: string) => reads.get(chart),
 		loadChart: (chart: string) => reads.get(chart)?.load(),
 		refresh,

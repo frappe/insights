@@ -132,4 +132,36 @@ describe('what narrows a card', () => {
 		expect(dashboard.filterStates).toEqual({ region: { operator: '=', value: 'north' } })
 		expect(dashboard.cardIsFiltered('chart-1')).toBe(false)
 	})
+
+	// @feature dashboard.reset-filters
+	it('is taken back with every filter of the grid by the dashboard reset', () => {
+		const dashboard = newDashboard()
+		const filter = (filter_name: string, rest = {}) =>
+			({
+				type: 'filter',
+				filter_name,
+				filter_type: 'String',
+				links: {},
+				layout: { i: filter_name, x: 0, y: 0, w: 4, h: 2 },
+				...rest,
+			}) as unknown as WorkbookDashboardItem
+		dashboard.doc.items = [
+			filter('region', { default_operator: '=', default_value: 'north' }),
+			filter('city'),
+		]
+		dashboard.filterStates = { region: { operator: '=', value: 'north' } }
+		expect(dashboard.changedFilters).toBe(0)
+
+		dashboard.updateFilterState('region', '=', 'south')
+		dashboard.updateFilterState('city', '=', 'pune')
+		dashboard.setCardFilters('chart-1', [status])
+		dashboard.setCardFilters('chart-2', [region])
+		expect(dashboard.changedFilters).toBe(4)
+
+		dashboard.resetFilters()
+
+		expect(dashboard.filterStates).toEqual({ region: { operator: '=', value: 'north' } })
+		expect(dashboard.cardFilters).toEqual({})
+		expect(dashboard.changedFilters).toBe(0)
+	})
 })
