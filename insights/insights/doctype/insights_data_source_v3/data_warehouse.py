@@ -67,6 +67,9 @@ IMPORT_TIMEOUT = 30 * 60
 # large ones, so a chunk is no smaller than MIN_CHUNK_MEMORY (MB).
 CHUNKS_PER_BATCH = 10
 MIN_CHUNK_MEMORY = 8
+# ibis backends whose `to_pyarrow` is `to_pyarrow_batches` read whole, so a batch
+# can be streamed with the same types. PostgreSQL reads through a server-side cursor.
+STREAMING_BACKENDS = ("postgres", "mssql")
 # DuckDB's memory runs past its limit, by about 85 MB and a buffer per thread
 # and column: committing 46 columns at a 1 GB limit took 1.1 GB with two threads
 # and 1.6 GB with eight, and 304 columns fit 341 MB only with one thread. So a
@@ -1072,12 +1075,15 @@ class WarehouseTableImporter:
         A full batch keeps the rows before its last cursor value, and the next batch
         starts at that value. One query per batch: a second one would scan a source
         whose cursor has no index twice.
+
+        A table without a cursor has no order to page on, so one query reads it
+        whole, a chunk at a time.
         """
         chunk_size = self.calculate_chunk_size(batch_size)
         if not self.cursor_column:
-            return self.write_batch(
-                writer, self.read_batch(writer, self.remote_table.head(batch_size), chunk_size)
-            )
+            total_rows = self.write_batch(writer, self.read_batch(writer, self.remote_table, chunk_size))
+            self._log(f"Total Batches: {writer.batch_count} Total Rows: {total_rows}")
+            return total_rows
 
         cursor = _[self.cursor_column]
         ordered = ibis.asc(self.cursor_column, nulls_first=True)
@@ -1121,7 +1127,9 @@ class WarehouseTableImporter:
         db = ibis.get_backend(query)
         if db.name == "mysql":
             return read_pyarrow_batches(db, query, chunk_size)
-        # other drivers read the whole batch at once, as before
+        if db.name in STREAMING_BACKENDS:
+            return query.to_pyarrow_batches(chunk_size=chunk_size)
+        # the others read the whole batch at once
         return query.to_pyarrow().to_reader(max_chunksize=chunk_size)
 
     def write_batch(self, writer: WarehouseTableWriter, rows: pa.RecordBatchReader) -> int:

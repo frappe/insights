@@ -1753,6 +1753,16 @@ class TestIncrementalImport(InsightsIntegrationTestCase):
 
         self.assertEqual(self.stored_names(), ["a", "b", "c", "d", "e"])
 
+    # @feature data-store.import-table
+    def test_a_full_import_of_a_table_without_a_creation_or_timestamp_column_copies_every_row(self):
+        frappe.db.set_value("Insights Table v3", self.table_doc, "sync_mode", "Full")
+        with patch.object(WarehouseTableImporter, "calculate_batch_size", return_value=2):
+            self.import_source(pd.DataFrame({"name": ["a", "b", "c", "d", "e"]}))
+
+        self.assertEqual(self.stored_names(), ["a", "b", "c", "d", "e"])
+        log = frappe.get_last_doc("Insights Table Import Log", {"table_name": self.TABLE})
+        self.assertEqual((log.status, log.rows_imported), ("Completed", 5))
+
     @contextmanager
     def commit_running_out_of_memory(self, times):
         """Commit with a 600 MB limit, and run out of memory the first `times` times.
