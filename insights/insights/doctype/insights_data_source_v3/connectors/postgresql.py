@@ -9,6 +9,7 @@ import ibis.expr.schema as sch
 import sqlglot as sg
 from ibis.backends.postgres import Backend as PostgresBackend
 from ibis.backends.sql.compilers.postgres import PostgresCompiler
+from psycopg.types.string import TextLoader
 
 from .ssl import ca_certificate_file
 
@@ -26,6 +27,13 @@ class InsightsPostgresCompiler(PostgresCompiler):
 
 
 class InsightsPostgresBackend(PostgresBackend):
+    def do_connect(self, *args, **kwargs):
+        super().do_connect(*args, **kwargs)
+        # ibis types a uuid as an Arrow string but psycopg reads it as `uuid.UUID`, which
+        # Arrow refuses, so every import of such a table failed. Read it as its text
+        # instead (https://github.com/ibis-project/ibis/issues/8532)
+        self.con.adapters.register_loader("uuid", TextLoader)
+
     def _get_schema_using_query(self, query: str) -> sch.Schema:
         """The columns of native SQL, read off a zero-row run of it.
 

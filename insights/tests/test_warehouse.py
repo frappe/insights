@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from decimal import Decimal
@@ -18,6 +19,7 @@ import frappe
 import frappe.app
 import ibis
 import pandas as pd
+import psycopg
 import pyarrow as pa
 from duckdb import ConversionException, IOException
 from frappe.utils import add_to_date
@@ -45,6 +47,7 @@ from insights.insights.doctype.insights_data_source_v3.data_warehouse import (
     WarehouseTableWriter,
     data_store_pool,
     execute_warehouse_table_import,
+    get_warehouse_schema_name,
     import_job_id,
 )
 from insights.insights.doctype.insights_data_source_v3.ibis_utils import execute_ibis_query
@@ -69,6 +72,8 @@ from insights.tests.factories import (
 )
 
 GiB = 1024**3
+# a PostgreSQL the tests may write to, from site config
+TEST_POSTGRES = "insights_test_postgres"
 
 
 def web_tier_of(workers, timeout=120):
@@ -1495,6 +1500,105 @@ class TestUUIDNameImport(InsightsIntegrationTestCase):
         )
         self.add_rows(2)
         execute_warehouse_table_import("Site DB", self.TABLE)
+        self.assert_stored_as_source()
+
+
+# CI always has one, so there it errors rather than skips
+@unittest.skipUnless(
+    frappe.conf.get(TEST_POSTGRES) or os.environ.get("CI"),
+    f"set {TEST_POSTGRES} to a PostgreSQL connection string to run",
+)
+class TestPostgresUUIDImport(InsightsIntegrationTestCase):
+    """A PostgreSQL table with a `uuid` column imports to the data store with its values as text."""
+
+    TABLE = "insights_test_uuid_rows"
+    TITLE = "Test PostgreSQL UUID"
+
+    @classmethod
+    def before_class(cls):
+        cls.source = psycopg.connect(frappe.conf.get(TEST_POSTGRES), autocommit=True)
+        cls.addClassCleanup(cls.source.close)
+        cls.addClassCleanup(cls.source.execute, f"DROP TABLE IF EXISTS {cls.TABLE}")
+        cls.source.execute(f"DROP TABLE IF EXISTS {cls.TABLE}")
+        cls.source.execute(
+            f"CREATE TABLE {cls.TABLE} (id uuid PRIMARY KEY, title text, modified timestamp NOT NULL)"
+        )
+        cls.addClassCleanup(cls.delete_data_source)
+        # a run that stopped before its cleanup left one behind
+        cls.delete_data_source()
+        doc = frappe.get_doc(
+            {
+                "doctype": "Insights Data Source v3",
+                "title": cls.TITLE,
+                "database_type": "PostgreSQL",
+                "connection_string": frappe.conf.get(TEST_POSTGRES),
+            }
+        ).insert(ignore_permissions=True)
+        cls.data_source = doc.name
+        cls.table_doc = get_table_name(cls.data_source, cls.TABLE)
+        frappe.db.commit()  # nosemgrep - the import reads the source and its settings on their own connections
+
+    @classmethod
+    def delete_data_source(cls):
+        for name in frappe.get_all("Insights Data Source v3", {"title": cls.TITLE}, pluck="name"):
+            frappe.db.delete("Insights Table Import Log", {"data_source": name})
+            frappe.db.delete("Insights Table v3", {"data_source": name})
+            frappe.delete_doc("Insights Data Source v3", name, force=True, ignore_permissions=True)
+        frappe.db.commit()  # nosemgrep - the import commits its logs, so undoing them must commit too
+
+    def before_test(self):
+        tmpdir = tempfile.mkdtemp(prefix="insights_postgres_uuid_test_")
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
+        self.path = str(Path(tmpdir) / "store.duckdb")
+        self.enterContext(patch.object(insights.warehouse, "get_db_path", return_value=self.path))
+        self.enterContext(patch.object(insights, "create_toast"))
+        self.enterContext(patch("frappe.utils.telemetry.capture"))
+        insights.db_connections.pop("insights", None)
+        self.source.execute(f"TRUNCATE {self.TABLE}")
+
+    def add_rows(self, *titles, modified):
+        for title in titles:
+            self.source.execute(
+                f"INSERT INTO {self.TABLE} VALUES (gen_random_uuid(), %s, %s)", (title, modified)
+            )
+
+    def run_import(self):
+        WarehouseTableImporter(WarehouseTable(self.data_source, self.TABLE)).start_import()
+
+    def assert_stored_as_source(self):
+        source = self.source.execute(f"SELECT id::text, title FROM {self.TABLE} ORDER BY 1").fetchall()
+        db = open_local_duckdb(self.path)
+        try:
+            schema = get_warehouse_schema_name(self.data_source)
+            self.assertTrue(db.table(self.TABLE, database=schema).schema()["id"].is_uuid())
+            stored = db.raw_sql(f"SELECT id::VARCHAR, title FROM {schema}.{self.TABLE} ORDER BY 1").fetchall()
+        finally:
+            db.disconnect()
+        self.assertEqual(stored, source)
+
+    # @feature data-store.import-table
+    def test_a_postgres_table_with_a_uuid_key_imports_and_updates_by_it(self):
+        self.add_rows("a", "b", "c", modified="2026-02-01 10:00:00")
+        frappe.db.set_value(DT.TABLE, self.table_doc, {"sync_mode": "Full", "row_limit": 0})
+        self.run_import()
+        self.assert_stored_as_source()
+
+        # an upsert matches the stored rows by their uuid
+        frappe.db.set_value(
+            DT.TABLE,
+            self.table_doc,
+            {
+                "sync_mode": "Incremental",
+                "sync_strategy": "Update or Insert",
+                "sync_cursor_column": "modified",
+                "sync_primary_key_column": "id",
+            },
+        )
+        self.source.execute(
+            f"UPDATE {self.TABLE} SET title = 'b2', modified = '2026-02-02 10:00:00' WHERE title = 'b'"
+        )
+        self.add_rows("d", modified="2026-02-02 10:00:00")
+        self.run_import()
         self.assert_stored_as_source()
 
 
