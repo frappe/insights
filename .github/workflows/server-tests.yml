@@ -212,13 +212,6 @@ jobs:
           pilot frappe set-config -g root_password "$DB_ROOT_PASSWORD"
           pilot frappe --site "$SITE_NAME" set-config allow_tests 1 --parse
           pilot frappe --site "$SITE_NAME" set-config insights_test_postgres "postgresql://postgres:root@127.0.0.1:5432/insights_test"
-          pilot -b frappe-bench stop || true
-          sleep 1
-          for service in cache queue; do
-            redis-server "config/redis_${service}.conf" > "$RUNNER_TEMP/redis-${service}.log" 2>&1 &
-            url=$(jq -r ".redis_${service}" sites/common_site_config.json)
-            timeout 15 bash -c 'until redis-cli -u "$1" ping | grep -qx PONG; do sleep 0.5; done' _ "$url"
-          done
           workers=1
           if [ "${{ matrix.frappe_branch }}" = "develop" ]; then workers=3; fi
           env/bin/python apps/insights/.github/helpers/run_backend_tests.py \
