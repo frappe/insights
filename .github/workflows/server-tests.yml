@@ -108,48 +108,50 @@ jobs:
       - name: Clone
         uses: actions/checkout@v6
 
-      - name: Check for valid Python & Merge Conflicts
-        run: |
-          python -m compileall -q -f "${GITHUB_WORKSPACE}"
-          if grep -lr --exclude-dir=node_modules "^<<<<<<< " "${GITHUB_WORKSPACE}"
-              then echo "Found merge conflicts"
-              exit 1
-          fi
+      - parallel:
+          - name: Check for valid Python & Merge Conflicts
+            run: |
+              python -m compileall -q -f "${GITHUB_WORKSPACE}"
+              if grep -lr --exclude-dir=node_modules "^<<<<<<< " "${GITHUB_WORKSPACE}"
+                  then echo "Found merge conflicts"
+                  exit 1
+              fi
 
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
+          - name: Setup Python
+            uses: actions/setup-python@v6
+            with:
+              python-version: "3.14"
 
-      - name: Setup Node
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          check-latest: true
-
-      - name: Cache pip and uv
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/.cache/uv
-          key: ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-
-            ${{ runner.os }}-pip-
-            ${{ runner.os }}-
+          - name: Setup Node
+            uses: actions/setup-node@v5
+            with:
+              node-version: 24
+              check-latest: true
 
       - name: Get yarn cache directory path
         id: yarn-cache-dir-path
         run: echo "dir=$(yarn cache dir)" >> $GITHUB_OUTPUT
 
-      - uses: actions/cache@v4
-        id: yarn-cache
-        with:
-          path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
-          key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-yarn-
+      - parallel:
+          - name: Cache pip and uv
+            uses: actions/cache@v4
+            with:
+              path: |
+                ~/.cache/pip
+                ~/.cache/uv
+              key: ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
+              restore-keys: |
+                ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-
+                ${{ runner.os }}-pip-
+                ${{ runner.os }}-
+
+          - uses: actions/cache@v4
+            id: yarn-cache
+            with:
+              path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
+              key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
+              restore-keys: |
+                ${{ runner.os }}-yarn-
 
       - name: Setup Pilot
         run: |
