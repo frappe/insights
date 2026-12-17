@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -37,6 +41,26 @@ def parse_args() -> argparse.Namespace:
         "--list-only",
         action="store_true",
         help="Print the included and excluded test modules without running tests",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of parallel test workers",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=0,
+        help="Number of retries for failed tests",
+    )
+    parser.add_argument(
+        "--timings-path",
+        help="Path to JSON file with historical test module timings",
+    )
+    parser.add_argument(
+        "--write-timings",
+        help="Path to write measured test module timings JSON",
     )
     return parser.parse_args()
 
@@ -103,6 +127,70 @@ def build_coverage_omit_patterns(base_patterns: list[str], legacy_globs: list[st
     return dedupe(STANDARD_EXCLUSIONS + base_patterns + legacy_patterns)
 
 
+def run_tests_parallel(
+    site: str,
+    app: str,
+    modules: list[str],
+    coverage_file: Path,
+    omit_patterns: list[str],
+    workers: int,
+    retries: int,
+    timings_path: str | None,
+    write_timings: str | None,
+) -> None:
+    bench_root = Path.cwd()
+    coverage_file = coverage_file if coverage_file.is_absolute() else bench_root / coverage_file
+    sites_dir = bench_root / "sites"
+    source_root = APP_ROOT / app
+    coverage_file.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="insights-tests-") as tmp:
+        tmp_dir = Path(tmp)
+        mod_file = tmp_dir / "modules.txt"
+        mod_file.write_text("\n".join(modules) + "\n", encoding="utf-8")
+
+        rc_file = tmp_dir / "coveragerc"
+        omit_block = "\n".join(f"    {p}" for p in omit_patterns)
+        rc_file.write_text(
+            f"[run]\nsource =\n    {source_root}\nomit =\n{omit_block}\n\n[report]\nomit =\n{omit_block}\n",
+            encoding="utf-8",
+        )
+
+        cmd = [
+            sys.executable,
+            "-m",
+            "frappe.utils.bench_helper",
+            "frappe",
+            "--site",
+            site,
+            "run-tests",
+            "--app",
+            app,
+            "--module-list-path",
+            str(mod_file),
+            "--workers",
+            str(workers),
+            "--coverage",
+        ]
+        if retries > 0:
+            cmd.extend(["--retries", str(retries)])
+        if timings_path:
+            cmd.extend(["--timings-path", timings_path])
+        if write_timings:
+            cmd.extend(["--write-timings", write_timings])
+
+        env = os.environ.copy()
+        env["COVERAGE_RCFILE"] = str(rc_file)
+        result = subprocess.run(cmd, cwd=sites_dir, env=env)
+
+        default_cov = sites_dir / "coverage.xml"
+        if default_cov.is_file() and default_cov.resolve() != coverage_file.resolve():
+            shutil.copy2(default_cov, coverage_file)
+
+        if result.returncode != 0:
+            raise SystemExit(result.returncode)
+
+
 def run_tests(site: str, app: str, modules: list[str], coverage_file: Path, omit_patterns: list[str]) -> None:
     import frappe
     from frappe.commands.testing import main as run_tests_main
@@ -164,7 +252,20 @@ def main() -> None:
         load_base_omit_patterns(COVERAGE_CONFIG_FILE),
         legacy_globs,
     )
-    run_tests(args.site, args.app, modules, Path(args.coverage_file), omit_patterns)
+    if args.workers > 1:
+        run_tests_parallel(
+            args.site,
+            args.app,
+            modules,
+            Path(args.coverage_file),
+            omit_patterns,
+            workers=args.workers,
+            retries=args.retries,
+            timings_path=args.timings_path,
+            write_timings=args.write_timings,
+        )
+    else:
+        run_tests(args.site, args.app, modules, Path(args.coverage_file), omit_patterns)
 
 
 if __name__ == "__main__":
