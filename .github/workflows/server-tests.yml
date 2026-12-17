@@ -85,6 +85,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
+          --tmpfs /var/lib/mysql:rw,size=2g
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s
           --health-timeout=2s
@@ -165,8 +166,7 @@ jobs:
           pilot -b frappe-bench init --skip-frontend
           # The external MariaDB service has no utf8mb4 defaults; Frappe needs them.
           printf '[client]\nskip-ssl\n' > ~/.my.cnf
-          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL character_set_server = 'utf8mb4'"
-          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
+          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL character_set_server = 'utf8mb4'; SET GLOBAL collation_server = 'utf8mb4_unicode_ci'; SET GLOBAL innodb_snapshot_isolation = OFF; SET GLOBAL innodb_flush_log_at_trx_commit = 0; SET GLOBAL sync_binlog = 0"
 
       - name: Install Insights
         working-directory: ${{ env.BENCH_PATH }}
@@ -212,9 +212,15 @@ jobs:
           pilot frappe set-config -g root_password "$DB_ROOT_PASSWORD"
           pilot frappe --site "$SITE_NAME" set-config allow_tests 1 --parse
           pilot frappe --site "$SITE_NAME" set-config insights_test_postgres "postgresql://postgres:root@127.0.0.1:5432/insights_test"
+          pilot -b frappe-bench stop || true
+          for conf in redis_cache redis_queue; do
+            [ -f "config/$conf.conf" ] && redis-server "config/$conf.conf" --daemonize yes
+          done
+          workers=1
+          if [ "${{ matrix.frappe_branch }}" = "develop" ]; then workers=3; fi
           env/bin/python apps/insights/.github/helpers/run_backend_tests.py \
             --site "$SITE_NAME" \
-            --workers 3 \
+            --workers "$workers" \
             --retries 1 \
             --timings-path "$RUNNER_TEMP/test-timings.json" \
             --write-timings "$RUNNER_TEMP/test-timings.json"
