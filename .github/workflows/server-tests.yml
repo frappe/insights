@@ -219,11 +219,13 @@ jobs:
           env/bin/python apps/insights/.github/helpers/run_backend_tests.py \
             --site "$SITE_NAME" \
             --workers "$workers" \
-            --retries 1 \
+            --retries "$TEST_RETRIES" \
             --timings-path "$RUNNER_TEMP/test-timings.json" \
             --write-timings "$RUNNER_TEMP/test-timings.json"
         env:
           TYPE: server
+          # A scheduled or manual run does not retry, so a flaky test fails it and the tracking issue records it.
+          TEST_RETRIES: ${{ github.event_name == 'pull_request' && 1 || 0 }}
 
       - name: Save test timings
         if: github.event_name != 'pull_request'
