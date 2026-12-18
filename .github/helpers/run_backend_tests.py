@@ -61,7 +61,17 @@ def parse_args() -> argparse.Namespace:
         "--write-timings",
         help="Path to write measured test module timings JSON",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.workers <= 1:
+        parallel_only = {
+            "--retries": args.retries,
+            "--timings-path": args.timings_path,
+            "--write-timings": args.write_timings,
+        }
+        given = [flag for flag, value in parallel_only.items() if value]
+        if given:
+            parser.error(f"{', '.join(given)}: only valid with --workers above 1")
+    return args
 
 
 def dedupe(items: list[str]) -> list[str]:

@@ -75,6 +75,8 @@ jobs:
       DB_ROOT_PASSWORD: root
       ADMIN_PASSWORD: admin
       FRAPPE_BRANCH: ${{ matrix.frappe_branch }}
+      # version-16 stays on one worker until it has Frappe's set_test_password_rounds.
+      TEST_WORKERS: ${{ matrix.frappe_branch == 'develop' && 3 || 1 }}
 
     services:
       mariadb:
@@ -199,6 +201,7 @@ jobs:
           pilot new-site "$SITE_NAME" --admin-password "$ADMIN_PASSWORD" --apps frappe insights --skip-assets
 
       - name: Restore test timings
+        if: env.TEST_WORKERS > 1
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/test-timings.json
@@ -214,21 +217,25 @@ jobs:
           pilot frappe set-config -g root_password "$DB_ROOT_PASSWORD"
           pilot frappe --site "$SITE_NAME" set-config allow_tests 1 --parse
           pilot frappe --site "$SITE_NAME" set-config insights_test_postgres "postgresql://postgres:root@127.0.0.1:5432/insights_test"
-          workers=1
-          if [ "${{ matrix.frappe_branch }}" = "develop" ]; then workers=3; fi
+          parallel=()
+          if [ "$TEST_WORKERS" -gt 1 ]; then
+            parallel=(
+              --retries "$TEST_RETRIES"
+              --timings-path "$RUNNER_TEMP/test-timings.json"
+              --write-timings "$RUNNER_TEMP/test-timings.json"
+            )
+          fi
           env/bin/python apps/insights/.github/helpers/run_backend_tests.py \
             --site "$SITE_NAME" \
-            --workers "$workers" \
-            --retries "$TEST_RETRIES" \
-            --timings-path "$RUNNER_TEMP/test-timings.json" \
-            --write-timings "$RUNNER_TEMP/test-timings.json"
+            --workers "$TEST_WORKERS" \
+            "${parallel[@]}"
         env:
           TYPE: server
           # A scheduled or manual run does not retry, so a flaky test fails it and the tracking issue records it.
           TEST_RETRIES: ${{ github.event_name == 'pull_request' && 1 || 0 }}
 
       - name: Save test timings
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && env.TEST_WORKERS > 1
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
