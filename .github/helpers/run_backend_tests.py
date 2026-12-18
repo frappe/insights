@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -131,30 +130,17 @@ def run_tests_parallel(
     site: str,
     app: str,
     modules: list[str],
-    coverage_file: Path,
-    omit_patterns: list[str],
     workers: int,
     retries: int,
     timings_path: str | None,
     write_timings: str | None,
 ) -> None:
-    bench_root = Path.cwd()
-    coverage_file = coverage_file if coverage_file.is_absolute() else bench_root / coverage_file
-    sites_dir = bench_root / "sites"
-    source_root = APP_ROOT / app
-    coverage_file.parent.mkdir(parents=True, exist_ok=True)
+    sites_dir = Path.cwd() / "sites"
 
     with tempfile.TemporaryDirectory(prefix="insights-tests-") as tmp:
         tmp_dir = Path(tmp)
         mod_file = tmp_dir / "modules.txt"
         mod_file.write_text("\n".join(modules) + "\n", encoding="utf-8")
-
-        rc_file = tmp_dir / "coveragerc"
-        omit_block = "\n".join(f"    {p}" for p in omit_patterns)
-        rc_file.write_text(
-            f"[run]\nsource =\n    {source_root}\nomit =\n{omit_block}\n\n[report]\nomit =\n{omit_block}\n",
-            encoding="utf-8",
-        )
 
         cmd = [
             sys.executable,
@@ -170,7 +156,6 @@ def run_tests_parallel(
             str(mod_file),
             "--workers",
             str(workers),
-            "--coverage",
         ]
         if retries > 0:
             cmd.extend(["--retries", str(retries)])
@@ -179,14 +164,7 @@ def run_tests_parallel(
         if write_timings:
             cmd.extend(["--write-timings", write_timings])
 
-        env = os.environ.copy()
-        env["COVERAGE_RCFILE"] = str(rc_file)
-        result = subprocess.run(cmd, cwd=sites_dir, env=env)
-
-        default_cov = sites_dir / "coverage.xml"
-        if default_cov.is_file() and default_cov.resolve() != coverage_file.resolve():
-            shutil.copy2(default_cov, coverage_file)
-
+        result = subprocess.run(cmd, cwd=sites_dir)
         if result.returncode != 0:
             raise SystemExit(result.returncode)
 
@@ -248,23 +226,22 @@ def main() -> None:
     if not modules:
         raise SystemExit("No backend test modules remain after applying the legacy v2 exclusions")
 
-    omit_patterns = build_coverage_omit_patterns(
-        load_base_omit_patterns(COVERAGE_CONFIG_FILE),
-        legacy_globs,
-    )
     if args.workers > 1:
+        # No coverage here: Codecov gets it from the version-16 leg, which runs one worker.
         run_tests_parallel(
             args.site,
             args.app,
             modules,
-            Path(args.coverage_file),
-            omit_patterns,
             workers=args.workers,
             retries=args.retries,
             timings_path=args.timings_path,
             write_timings=args.write_timings,
         )
     else:
+        omit_patterns = build_coverage_omit_patterns(
+            load_base_omit_patterns(COVERAGE_CONFIG_FILE),
+            legacy_globs,
+        )
         run_tests(args.site, args.app, modules, Path(args.coverage_file), omit_patterns)
 
 
