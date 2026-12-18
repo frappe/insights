@@ -217,10 +217,10 @@ jobs:
           pilot frappe set-config -g root_password "$DB_ROOT_PASSWORD"
           pilot frappe --site "$SITE_NAME" set-config allow_tests 1 --parse
           pilot frappe --site "$SITE_NAME" set-config insights_test_postgres "postgresql://postgres:root@127.0.0.1:5432/insights_test"
+          # No retries: a flaky test fails the run, and a failed nightly is recorded in its tracking issue.
           parallel=()
           if [ "$TEST_WORKERS" -gt 1 ]; then
             parallel=(
-              --retries "$TEST_RETRIES"
               --timings-path "$RUNNER_TEMP/test-timings.json"
               --write-timings "$RUNNER_TEMP/test-timings.json"
             )
@@ -231,8 +231,6 @@ jobs:
             "${parallel[@]}"
         env:
           TYPE: server
-          # A scheduled or manual run does not retry, so a flaky test fails it and the tracking issue records it.
-          TEST_RETRIES: ${{ github.event_name == 'pull_request' && 1 || 0 }}
 
       - name: Save test timings
         if: github.event_name != 'pull_request' && env.TEST_WORKERS > 1
