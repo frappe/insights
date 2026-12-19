@@ -705,6 +705,45 @@ class TestIbisDateOperators(IbisQueryBuilderTestCase):
                     self.assert_matches(engine, "String", [rule], ["day", "afternoon"], self.TEXT_DATES)
 
 
+class TestIbisTextOperators(IbisQueryBuilderTestCase):
+    ROWS: ClassVar[list] = ["50% off", "500 units", "A_1", "AB1", None]
+
+    def matched(self, engine, operator, value):
+        """The rows a text filter keeps, on DuckDB or SQLite."""
+        rule = {
+            "type": "filter",
+            "column": {"type": "column", "column_name": "name"},
+            "operator": operator,
+            "value": value,
+        }
+        if engine == "duckdb":
+            table = [{"name": name} for name in self.ROWS]
+            return list(
+                self.build_query([{"type": "code", "code": f"results = {table}"}, rule]).execute()["name"]
+            )
+
+        connection = ibis.sqlite.connect()
+        connection.raw_sql("create table texts (name TEXT)")
+        values = ", ".join("(NULL)" if name is None else f"('{name}')" for name in self.ROWS)
+        connection.raw_sql(f"insert into texts values {values}")
+        builder = IbisQueryBuilder(self.make_query_doc([]))
+        builder.query = connection.table("texts")
+        builder.query = builder.apply_filter(_dict(rule))
+        return list(builder.query.execute()["name"])
+
+    # @feature query.filter
+    def test_a_contains_filter_reads_percent_and_underscore_as_typed(self):
+        cases = [
+            ("contains", "50%", ["50% off"]),
+            ("contains", "A_1", ["A_1"]),
+            ("not_contains", "50%", ["500 units", "A_1", "AB1"]),
+        ]
+        for engine in ENGINES:
+            for operator, value, expected in cases:
+                with self.subTest(engine=engine, operator=operator, value=value):
+                    self.assertCountEqual(self.matched(engine, operator, value), expected)
+
+
 class TestIbisRemoveColumns(IbisQueryBuilderTestCase):
     """ibis drops fewer than half of a table's columns by star, and the stock
     DuckDB, ClickHouse and BigQuery compilers lose the star's exclusions."""

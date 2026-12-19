@@ -195,8 +195,8 @@ FILTER_OPERATORS = {
     "not_in": lambda x, y: ~x.isin(y),
     "is_set": lambda x, y: null_check(False, x),
     "is_not_set": lambda x, y: null_check(True, x),
-    "contains": lambda x, y: x.like(f"%{y}%"),
-    "not_contains": lambda x, y: ~x.like(f"%{y}%"),
+    "contains": lambda x, y: x.contains(y),
+    "not_contains": lambda x, y: ~x.contains(y),
     "starts_with": lambda x, y: x.like(f"{y}%"),
     "ends_with": lambda x, y: x.like(f"%{y}"),
     "between": lambda x, y: x.between(y[0], y[1]),
@@ -816,11 +816,8 @@ class IbisQueryBuilder:
             else None
         )
 
-        if filter_operator in ["contains", "not_contains"]:
-            filter_value = filter_value.replace("%", "")
-
-            if left.type().is_numeric():
-                left = left.cast("string")
+        if filter_operator in ["contains", "not_contains"] and left.type().is_numeric():
+            left = left.cast("string")
 
         if filter_operator == "between":
             start = filter_value[0]
