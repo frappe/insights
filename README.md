@@ -91,7 +91,7 @@ wget https://frappe.io/easy-install.py
 ```bash
 python3 ./easy-install.py deploy \
     --project=insights_prod_setup \
-    --email=your_email.example.com \
+    --email=your_email@example.com \
     --image=ghcr.io/frappe/insights \
     --version=stable \
     --app=insights \
@@ -99,7 +99,7 @@ python3 ./easy-install.py deploy \
 ```
 
 Replace the following parameters with your values:
-- `your_email.example.com`: Your email address
+- `your_email@example.com`: Your email address
 - `subdomain.domain.tld`: Your domain name where Insights will be hosted
 
 **Step 3**: Enable Server Scripts
