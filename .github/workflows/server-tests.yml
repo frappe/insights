@@ -85,6 +85,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
+          --tmpfs /var/lib/mysql:rw,size=2g
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s
           --health-timeout=2s
@@ -107,48 +108,50 @@ jobs:
       - name: Clone
         uses: actions/checkout@v6
 
-      - name: Check for valid Python & Merge Conflicts
-        run: |
-          python -m compileall -q -f "${GITHUB_WORKSPACE}"
-          if grep -lr --exclude-dir=node_modules "^<<<<<<< " "${GITHUB_WORKSPACE}"
-              then echo "Found merge conflicts"
-              exit 1
-          fi
+      - parallel:
+          - name: Check for valid Python & Merge Conflicts
+            run: |
+              python -m compileall -q -f "${GITHUB_WORKSPACE}"
+              if grep -lr --exclude-dir=node_modules "^<<<<<<< " "${GITHUB_WORKSPACE}"
+                  then echo "Found merge conflicts"
+                  exit 1
+              fi
 
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
+          - name: Setup Python
+            uses: actions/setup-python@v6
+            with:
+              python-version: "3.14"
 
-      - name: Setup Node
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          check-latest: true
-
-      - name: Cache pip and uv
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/.cache/uv
-          key: ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-
-            ${{ runner.os }}-pip-
-            ${{ runner.os }}-
+          - name: Setup Node
+            uses: actions/setup-node@v5
+            with:
+              node-version: 24
+              check-latest: true
 
       - name: Get yarn cache directory path
         id: yarn-cache-dir-path
         run: echo "dir=$(yarn cache dir)" >> $GITHUB_OUTPUT
 
-      - uses: actions/cache@v4
-        id: yarn-cache
-        with:
-          path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
-          key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-yarn-
+      - parallel:
+          - name: Cache pip and uv
+            uses: actions/cache@v4
+            with:
+              path: |
+                ~/.cache/pip
+                ~/.cache/uv
+              key: ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
+              restore-keys: |
+                ${{ runner.os }}-pip-${{ matrix.frappe_branch }}-
+                ${{ runner.os }}-pip-
+                ${{ runner.os }}-
+
+          - uses: actions/cache@v4
+            id: yarn-cache
+            with:
+              path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
+              key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
+              restore-keys: |
+                ${{ runner.os }}-yarn-
 
       - name: Setup Pilot
         run: |
@@ -165,8 +168,7 @@ jobs:
           pilot -b frappe-bench init --skip-frontend
           # The external MariaDB service has no utf8mb4 defaults; Frappe needs them.
           printf '[client]\nskip-ssl\n' > ~/.my.cnf
-          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL character_set_server = 'utf8mb4'"
-          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
+          mariadb --host 127.0.0.1 --port 3306 -u root -p"$DB_ROOT_PASSWORD" -e "SET GLOBAL character_set_server = 'utf8mb4'; SET GLOBAL collation_server = 'utf8mb4_unicode_ci'; SET GLOBAL innodb_snapshot_isolation = OFF; SET GLOBAL innodb_flush_log_at_trx_commit = 0; SET GLOBAL sync_binlog = 0"
 
       - name: Install Insights
         working-directory: ${{ env.BENCH_PATH }}
@@ -196,14 +198,40 @@ jobs:
           pilot frappe set-config -g -p server_script_enabled 1
           pilot new-site "$SITE_NAME" --admin-password "$ADMIN_PASSWORD" --apps frappe insights --skip-assets
 
+      - name: Restore test timings
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/test-timings.json
+          key: insights-test-timings-${{ matrix.frappe_branch }}-${{ github.run_id }}
+          restore-keys: |
+            insights-test-timings-${{ matrix.frappe_branch }}-
+            insights-test-timings-
+
       - name: Run Tests
         working-directory: ${{ env.BENCH_PATH }}
         run: |
+          pilot frappe set-config -g root_login root
+          pilot frappe set-config -g root_password "$DB_ROOT_PASSWORD"
           pilot frappe --site "$SITE_NAME" set-config allow_tests 1 --parse
           pilot frappe --site "$SITE_NAME" set-config insights_test_postgres "postgresql://postgres:root@127.0.0.1:5432/insights_test"
-          env/bin/python apps/insights/.github/helpers/run_backend_tests.py --site "$SITE_NAME"
+          workers=1
+          if [ "${{ matrix.frappe_branch }}" = "develop" ]; then workers=3; fi
+          env/bin/python apps/insights/.github/helpers/run_backend_tests.py \
+            --site "$SITE_NAME" \
+            --workers "$workers" \
+            --retries 1 \
+            --timings-path "$RUNNER_TEMP/test-timings.json" \
+            --write-timings "$RUNNER_TEMP/test-timings.json"
         env:
           TYPE: server
+
+      - name: Save test timings
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/test-timings.json
+          key: insights-test-timings-${{ matrix.frappe_branch }}-${{ github.run_id }}
 
       # In this job, not a job of its own: each job takes a runner from the frappe
       # org's shared pool, and waits in its queue.
