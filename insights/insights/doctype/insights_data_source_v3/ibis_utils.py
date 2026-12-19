@@ -1121,9 +1121,9 @@ class IbisQueryBuilder:
         values = [self.translate_measure(measure) for measure in pivot_args["values"]]
 
         if pivot_type == "wider":
-            self.query = self.query.group_by(*rows, *columns).aggregate(
-                **{value.get_name(): value for value in values}
-            )
+            source = self.query
+            measures = {value.get_name(): value for value in values}
+            self.query = source.group_by(*rows, *columns).aggregate(**measures)
 
             names_from = [col.get_name() for col in columns]
             max_names = pivot_args.get("max_column_values", 10)
@@ -1143,13 +1143,12 @@ class IbisQueryBuilder:
             if has_tail and len(columns) == 1:
                 selected_names = [str(v) for v in names.flatten()]
 
+                # relabel the rows, not the groups: the average of the tail is not the
+                # sum of its averages, so "Others" is measured over its own rows
                 col_name = columns[0].get_name()
-                col_expr = self.query[col_name]
-
-                # replace values not in selected_names with 'Others'
-                # use ibis.case() since ibis.where isn't available on the module
-                others_expr = ibis.cases((col_expr.isin(selected_names), col_expr), else_=PIVOT_OTHERS)
-                self.query = self.query.mutate(**{col_name: others_expr})
+                split = pivot_name(columns[0])
+                folded = ibis.cases((split.isin(selected_names), split), else_=PIVOT_OTHERS)
+                self.query = source.group_by(*rows, folded.name(col_name)).aggregate(**measures)
                 # recorded here, because only this run knows which values it kept:
                 # that depends on the rows it saw
                 _fold_tail_into_others(col_name)
