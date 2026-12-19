@@ -267,6 +267,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | dashboard.filter-user-default | A filter's default is the reader's own user default, such as their company. |
 | dashboard.filter-icon | A user picks an icon for a filter's trigger. |
 | dashboard.filter-clear | A reader clears a dashboard filter's value. |
+| dashboard.reset-filters | A reader takes every dashboard filter back to its default and clears every card filter in one step, from a button that counts them and shows only when there are any. |
 | dashboard.filter-row | No card shares a row with a dashboard filter; of the two, the one placed lower moves below the other. |
 | dashboard.text-block | A user adds a text block and its rich text is saved safe to render. |
 | dashboard.remove-item | A user removes an item from the dashboard. |

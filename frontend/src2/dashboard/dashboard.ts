@@ -41,6 +41,7 @@ import {
 	filtersOffDefault,
 	invalidateDashboard,
 	withDefaults,
+	type DashboardViewItem,
 } from './view'
 import type { GranularityType } from '../helpers/constants'
 
@@ -519,6 +520,28 @@ function makeDashboard(name: string) {
 		refreshChart(chart_name)
 	}
 
+	const filtersMoved = computed(() =>
+		filtersOffDefault(
+			dashboard.doc.items as DashboardViewItem[],
+			filterStates.value,
+			filterDefaults.value,
+		),
+	)
+	const changedFilters = computed(
+		() => filtersMoved.value.length + Object.values(cardFilters.value).flat().length,
+	)
+
+	/** Everything `changedFilters` counts, taken back to its default in one pass over the cards. */
+	function resetFilters() {
+		filterStates.value = withDefaults(
+			filterStates.value,
+			filterDefaults.value,
+			filtersMoved.value,
+		)
+		cardFilters.value = {}
+		refresh()
+	}
+
 	function applyFilter(filter_name: string) {
 		const item = dashboard.doc.items.find(
 			(item) => item.type === 'filter' && item.filter_name === filter_name,
@@ -644,6 +667,8 @@ function makeDashboard(name: string) {
 		setCardFilters,
 		cardIsFiltered,
 		resetCardFilters,
+		changedFilters,
+		resetFilters,
 		getCardColumnValues,
 		getCardColumnRange,
 		getFilterColumnRange,

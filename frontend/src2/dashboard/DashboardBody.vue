@@ -57,6 +57,14 @@ const actions = computed(() => {
 		reading && !props.dashboard.failed
 			? { label: __('Export as PNG'), icon: 'lucide-download', onClick: exportImage }
 			: null,
+		reading && props.dashboard.changedFilters
+			? {
+					label: __('Reset filters ({0})', String(props.dashboard.changedFilters)),
+					icon: 'lucide-filter-x',
+					onClick: props.dashboard.resetFilters,
+					pinned: true,
+			  }
+			: null,
 		builderRoute
 			? { label: __('Edit'), icon: 'lucide-pencil', href: resolveHref(builderRoute) }
 			: null,
