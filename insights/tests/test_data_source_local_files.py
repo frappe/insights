@@ -79,6 +79,16 @@ class TestLocalDatabaseFiles(InsightsIntegrationTestCase):
                         self.new_source(database_type, name).insert()
 
     # @feature data-source.local-file-in-private-files
+    def test_saving_a_name_outside_private_files_says_why(self):
+        frappe.local.message_log = []
+        with self.assertRaises(frappe.ValidationError):
+            self.new_source("DuckDB", "../local_files_test").insert()
+        self.assertIn(
+            "The database file must be inside the site's private files folder",
+            frappe.as_json(frappe.local.message_log),
+        )
+
+    # @feature data-source.local-file-in-private-files
     def test_a_connection_test_outside_private_files_fails_and_creates_nothing(self):
         for database_type, extension in EXTENSIONS.items():
             for case, name in self.outside_names().items():

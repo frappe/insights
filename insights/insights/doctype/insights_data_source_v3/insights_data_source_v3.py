@@ -202,10 +202,14 @@ class InsightsDataSourceDocument:
             if not self.get(field):
                 frappe.throw(f"{field} is mandatory for {self.database_type} Database")
 
-        if self.database_type == "SQLite":
-            get_local_database_path(self.database_name, ".sqlite")
-        elif not is_remote_duckdb(self.database_name):
-            get_local_database_path(self.database_name, ".duckdb")
+        if self.database_type == "DuckDB" and is_remote_duckdb(self.database_name):
+            return
+        extension = ".sqlite" if self.database_type == "SQLite" else ".duckdb"
+        try:
+            get_local_database_path(self.database_name, extension)
+        except frappe.ValidationError:
+            # the connectors raise it bare; whoever saves the source should read why
+            frappe.throw("The database file must be inside the site's private files folder")
 
     def validate_remote_db_fields(self):
         if self.connection_string:
