@@ -341,11 +341,17 @@ def local_duckdb_write_connection(
             db.disconnect()
 
 
+def is_remote_duckdb(database_name: str | None) -> bool:
+    """Whether a DuckDB source's database name is a URL to read over HTTP, not a local file."""
+    parsed = urlparse(database_name or "")
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
 def get_duckdb_connection(data_source) -> DuckDBBackend:
     name = data_source.name or frappe.scrub(data_source.title)
     db_name = data_source.database_name
 
-    if db_name.startswith("http"):
+    if is_remote_duckdb(db_name):
         return get_http_duckdb_connection(data_source, name, db_name)
 
     path = get_duckdb_path(data_source)

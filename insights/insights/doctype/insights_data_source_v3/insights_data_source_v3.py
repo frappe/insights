@@ -24,7 +24,7 @@ from insights.telemetry import capture, error_kind
 
 from .connectors.bigquery import get_bigquery_connection
 from .connectors.clickhouse import get_clickhouse_connection
-from .connectors.duckdb import get_duckdb_connection
+from .connectors.duckdb import get_duckdb_connection, is_remote_duckdb
 from .connectors.frappe_db import (
     get_frappedb_connection,
     get_frappedb_table_links,
@@ -204,7 +204,7 @@ class InsightsDataSourceDocument:
 
         if self.database_type == "SQLite":
             get_local_database_path(self.database_name, ".sqlite")
-        elif not self.database_name.startswith("http"):
+        elif not is_remote_duckdb(self.database_name):
             get_local_database_path(self.database_name, ".duckdb")
 
     def validate_remote_db_fields(self):
@@ -329,7 +329,7 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
 
         Only supported for local DuckDB data sources.
         """
-        if self.database_type != "DuckDB" or (self.database_name or "").startswith("http"):
+        if self.database_type != "DuckDB" or is_remote_duckdb(self.database_name):
             raise NotImplementedError(
                 f"write_connection() is only supported for local DuckDB data sources, not '{self.database_type}'"
             )
