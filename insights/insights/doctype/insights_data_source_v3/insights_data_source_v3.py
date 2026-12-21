@@ -31,6 +31,7 @@ from .connectors.frappe_db import (
     get_sitedb_connection,
     is_frappe_db,
 )
+from .connectors.local_files import get_local_database_path
 from .connectors.mariadb import get_mariadb_connection
 from .connectors.mssql import get_mssql_connection
 from .connectors.postgresql import get_postgres_connection
@@ -200,6 +201,11 @@ class InsightsDataSourceDocument:
         for field in mandatory:
             if not self.get(field):
                 frappe.throw(f"{field} is mandatory for {self.database_type} Database")
+
+        if self.database_type == "SQLite":
+            get_local_database_path(self.database_name, ".sqlite")
+        elif not self.database_name.startswith("http"):
+            get_local_database_path(self.database_name, ".duckdb")
 
     def validate_remote_db_fields(self):
         if self.connection_string:

@@ -23,6 +23,7 @@ from insights.insights.doctype.insights_data_source_v3.web_tier import web_tier_
 from insights.resources import cpu_budget, memory_budget
 
 from .compilers import StarExceptDropColumns
+from .local_files import get_local_database_path
 
 # DuckDB hands a file to one writer or to many readers, never both, and a read
 # connection holds its shared lock until its request ends. A writer that arrives
@@ -144,8 +145,7 @@ def time_limit(db: DuckDBBackend, seconds: float, cancelled=None):
 
 def get_duckdb_path(data_source) -> str:
     """Return the filesystem path to the .duckdb file for a local DuckDB data source."""
-    db_name = data_source.database_name
-    return os.path.join(get_files_path(is_private=1), f"{db_name}.duckdb")
+    return get_local_database_path(data_source.database_name, ".duckdb")
 
 
 def open_local_duckdb(

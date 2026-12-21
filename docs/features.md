@@ -379,6 +379,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | data-source.connect-postgres | A user connects a PostgreSQL database, naming a schema. |
 | data-source.connect-clickhouse | A user connects a ClickHouse database. |
 | data-source.connect-duckdb | A user connects a DuckDB file by URL. |
+| data-source.local-file-in-private-files | A local DuckDB or SQLite source opens only a file inside the site's private files; a name that leads out is refused before anything is opened. |
 | data-source.test-connection | A user tests a new connection before adding it and the result reports. |
 | data-source.ssl | A user encrypts a connection, and a CA certificate turns encryption into verification. |
 | data-source.connection-error-detail | A failed connection tells everyone it failed and only whoever may edit the source why. |
