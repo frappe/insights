@@ -85,7 +85,7 @@ def read_rate_limit(guest_limit: int):
     def decorate(fn):
         limited = rate_limit(limit=limit, seconds=60, **PER_USER)(fn)
 
-        @wraps(fn)
+        @wraps(limited)
         def wrapper(*args, **kwargs):
             if get_preview_key() or (frappe.session.user != "Guest" and not PER_USER):
                 return fn(*args, **kwargs)
