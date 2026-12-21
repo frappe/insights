@@ -362,8 +362,9 @@ def get_http_duckdb_connection(data_source, name, db_name):
     sql = get_http_secret(data_source, name, db_name)
     sql and db.raw_sql(sql)
     attach_url = f"ducklake:{db_name}" if data_source.is_ducklake else db_name
-    db.attach(attach_url, name, read_only=True)
-    db.raw_sql(f"USE '{name}'")
+    # not ibis's attach: it puts the URL in the SQL unquoted
+    db.raw_sql(f"ATTACH {_sql_string(attach_url)} AS {_sql_identifier(name)} (READ_ONLY)")
+    db.raw_sql(f"USE {_sql_identifier(name)}")
     db.raw_sql("SET enable_external_access=false")
     db.raw_sql("SET ieee_floating_point_ops = false")
     return db
@@ -377,7 +378,7 @@ def get_http_secret(data_source, name, db_name):
     try:
         parsed = urlparse(db_name)
         scope = f"{parsed.scheme}://{parsed.netloc}"
-        secret_name = f"http_auth_{frappe.scrub(name)}"
+        secret_name = _sql_identifier(f"http_auth_{frappe.scrub(name)}")
 
         headers = frappe.parse_json(headers) if isinstance(headers, str) else headers
         headers_str = ", ".join(f"{_sql_string(k)}: {_sql_string(v)}" for k, v in headers.items())
@@ -396,3 +397,7 @@ def get_http_secret(data_source, name, db_name):
 
 def _sql_string(value) -> str:
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def _sql_identifier(value) -> str:
+    return '"' + str(value).replace('"', '""') + '"'
