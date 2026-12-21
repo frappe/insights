@@ -644,6 +644,20 @@ class TestDeskIsland(InsightsIntegrationTestCase):
         self.assertEqual(chart.show_in_desk(), chart.show_in_desk())
 
     # @feature desk.show-in-desk
+    def test_show_in_desk_makes_a_card_for_a_user_who_reads_no_report(self):
+        author = create_user(USER_1, roles=["Insights User", "Desk User", "Dashboard Manager"]).name
+        chart = create_test_chart(
+            OWNER, self.dashboard.workbook, title="Desk Island Test No Report", chart_type="Number"
+        )
+        frappe.share.add(chart.doctype, chart.name, user=author, read=1, notify=0)
+        frappe.db.set_value("Report", {"disabled": 0}, "disabled", 1)
+
+        with as_user(author):
+            shown = chart.show_in_desk()
+            self.assertEqual(shown["doctype"], "Number Card")
+            self.assertEqual(chart.show_in_desk(), shown)
+
+    # @feature desk.show-in-desk
     def test_charts_with_one_title_each_get_their_own_dashboard_chart(self):
         """A Dashboard Chart is named by its title, and two charts can share one."""
         first = create_test_chart(OWNER, self.dashboard.workbook, title="Desk Island Test Same Title")
