@@ -42,6 +42,7 @@ DESK_DASHBOARD = "Desk Island Test Dashboard"
 DESK_CHART = "Desk Island Test Chart"
 DESK_CARD = "Desk Island Test Card"
 DESK_WORKSPACE = "Desk Island Test Workspace"
+DESK_REPORT = "Desk Island Test Report"
 # has no Insights role, and reads charts through a dashboard visible to its role
 DESK_READER = "desk_island_sales_user@test.com"
 
@@ -58,6 +59,16 @@ class TestDeskIsland(InsightsIntegrationTestCase):
         query = create_test_query(OWNER, workbook.name)
         cls.chart = create_test_chart(OWNER, workbook.name, query.name)
         cls.dashboard = create_test_dashboard(OWNER, workbook.name, chart=cls.chart.name)
+        # frappe cannot list Number Cards for a user who may read no Report
+        frappe.get_doc(
+            {
+                "doctype": "Report",
+                "report_name": DESK_REPORT,
+                "report_type": "Report Builder",
+                "ref_doctype": "ToDo",
+                "roles": [{"role": "Desk User"}],
+            }
+        ).insert()
 
     @classmethod
     def after_class(cls):
@@ -68,6 +79,7 @@ class TestDeskIsland(InsightsIntegrationTestCase):
                 frappe.delete_doc(doctype, name, force=True)
 
         frappe.delete_doc("Insights Workbook", cls.dashboard.workbook, force=True)
+        frappe.delete_doc("Report", DESK_REPORT, force=True)
 
     def desk_dashboard(self, insights_dashboard=None):
         return frappe.get_doc(
