@@ -15,12 +15,22 @@ from frappe.utils import get_files_path
 
 import insights
 from insights.tests.base import InsightsIntegrationTestCase
-from insights.tests.factories import DT
+from insights.tests.factories import DT, create_user, delete_users
+
+USER = "local_files_user@test.com"
 
 EXTENSIONS = {"DuckDB": ".duckdb", "SQLite": ".sqlite"}
 
 
 class TestLocalDatabaseFiles(InsightsIntegrationTestCase):
+    @classmethod
+    def before_class(cls):
+        create_user(USER, first_name="Local Files", last_name="User", roles="Insights User")
+
+    @classmethod
+    def after_class(cls):
+        delete_users(USER)
+
     def setUp(self):
         self.outside = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.outside, ignore_errors=True)
@@ -84,6 +94,37 @@ class TestLocalDatabaseFiles(InsightsIntegrationTestCase):
                     )
                     self.assertFalse(os.path.exists(target), target)
                     self.assertFalse(os.path.exists(f"{target}.tmp"), target)
+
+    # @feature data-source.local-file-in-private-files
+    def test_a_duckdb_name_that_starts_with_http_but_is_no_url_is_a_local_file(self):
+        """Read as a URL, such a name would skip the folder check and reach DuckDB's attach."""
+        for name in ("http/../../local_files_test", "https:/../../local_files_test"):
+            with self.subTest(name=name):
+                with self.assertRaises(frappe.ValidationError):
+                    self.new_source("DuckDB", name).insert()
+                with self.assertRaises(frappe.ValidationError):
+                    self.new_source("DuckDB", name).attempt_connection()
+
+                for target in (f"{self.sibling}.duckdb", os.path.abspath(name)):
+                    self.assertFalse(os.path.exists(target), target)
+                    self.assertFalse(os.path.exists(f"{target}.tmp"), target)
+
+    # @feature data-source.local-file-in-private-files
+    def test_who_may_not_edit_the_source_reads_no_file_name_in_its_connection_error(self):
+        name = "../local_files_test"
+        frappe.local.message_log = []
+        with self.as_user(USER), self.assertRaises(frappe.ValidationError):
+            self.new_source("DuckDB", name).attempt_connection()
+        self.assertNotIn(name, frappe.as_json(frappe.local.message_log))
+
+    # @feature data-source.local-file-in-private-files
+    def test_a_name_the_file_system_cannot_take_is_refused(self):
+        for database_type in EXTENSIONS:
+            with self.subTest(database_type=database_type):
+                with self.assertRaises(frappe.ValidationError):
+                    self.new_source(database_type, "sales\0").insert()
+                with self.assertRaises(frappe.ValidationError):
+                    self.new_source(database_type, "sales\0").attempt_connection()
 
     # @feature data-source.local-file-in-private-files
     def test_a_sqlite_file_in_a_private_files_folder_lists_its_tables(self):
