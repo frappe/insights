@@ -209,7 +209,7 @@ class InsightsDataSourceDocument:
             get_local_database_path(self.database_name, extension)
         except frappe.ValidationError:
             # the connectors raise it bare; whoever saves the source should read why
-            frappe.throw("The database file must be inside the site's private files folder")
+            frappe.throw(frappe._("The database file must be inside the site's private files folder"))
 
     def validate_remote_db_fields(self):
         if self.connection_string:
