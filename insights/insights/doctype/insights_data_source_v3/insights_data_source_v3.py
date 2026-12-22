@@ -24,13 +24,14 @@ from insights.telemetry import capture, error_kind
 
 from .connectors.bigquery import get_bigquery_connection
 from .connectors.clickhouse import get_clickhouse_connection
-from .connectors.duckdb import get_duckdb_connection
+from .connectors.duckdb import get_duckdb_connection, is_remote_duckdb
 from .connectors.frappe_db import (
     get_frappedb_connection,
     get_frappedb_table_links,
     get_sitedb_connection,
     is_frappe_db,
 )
+from .connectors.local_files import get_local_database_path
 from .connectors.mariadb import get_mariadb_connection
 from .connectors.mssql import get_mssql_connection
 from .connectors.postgresql import get_postgres_connection
@@ -201,6 +202,15 @@ class InsightsDataSourceDocument:
             if not self.get(field):
                 frappe.throw(f"{field} is mandatory for {self.database_type} Database")
 
+        if self.database_type == "DuckDB" and is_remote_duckdb(self.database_name):
+            return
+        extension = ".sqlite" if self.database_type == "SQLite" else ".duckdb"
+        try:
+            get_local_database_path(self.database_name, extension)
+        except frappe.ValidationError:
+            # the connectors raise it bare; whoever saves the source should read why
+            frappe.throw(frappe._("The database file must be inside the site's private files folder"))
+
     def validate_remote_db_fields(self):
         if self.connection_string:
             return
@@ -323,7 +333,7 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
 
         Only supported for local DuckDB data sources.
         """
-        if self.database_type != "DuckDB" or (self.database_name or "").startswith("http"):
+        if self.database_type != "DuckDB" or is_remote_duckdb(self.database_name):
             raise NotImplementedError(
                 f"write_connection() is only supported for local DuckDB data sources, not '{self.database_type}'"
             )
