@@ -23,6 +23,7 @@ from insights.insights.doctype.insights_data_source_v3.web_tier import web_tier_
 from insights.resources import cpu_budget, memory_budget
 
 from .compilers import StarExceptDropColumns
+from .local_files import get_local_database_path
 
 # DuckDB hands a file to one writer or to many readers, never both, and a read
 # connection holds its shared lock until its request ends. A writer that arrives
@@ -144,8 +145,7 @@ def time_limit(db: DuckDBBackend, seconds: float, cancelled=None):
 
 def get_duckdb_path(data_source) -> str:
     """Return the filesystem path to the .duckdb file for a local DuckDB data source."""
-    db_name = data_source.database_name
-    return os.path.join(get_files_path(is_private=1), f"{db_name}.duckdb")
+    return get_local_database_path(data_source.database_name, ".duckdb")
 
 
 def open_local_duckdb(
@@ -341,11 +341,17 @@ def local_duckdb_write_connection(
             db.disconnect()
 
 
+def is_remote_duckdb(database_name: str | None) -> bool:
+    """Whether a DuckDB source's database name is a URL to read over HTTP, not a local file."""
+    parsed = urlparse(database_name or "")
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
 def get_duckdb_connection(data_source) -> DuckDBBackend:
     name = data_source.name or frappe.scrub(data_source.title)
     db_name = data_source.database_name
 
-    if db_name.startswith("http"):
+    if is_remote_duckdb(db_name):
         return get_http_duckdb_connection(data_source, name, db_name)
 
     path = get_duckdb_path(data_source)
@@ -362,8 +368,9 @@ def get_http_duckdb_connection(data_source, name, db_name):
     sql = get_http_secret(data_source, name, db_name)
     sql and db.raw_sql(sql)
     attach_url = f"ducklake:{db_name}" if data_source.is_ducklake else db_name
-    db.attach(attach_url, name, read_only=True)
-    db.raw_sql(f"USE '{name}'")
+    # not ibis's attach: it puts the URL in the SQL unquoted
+    db.raw_sql(f"ATTACH {_sql_string(attach_url)} AS {_sql_identifier(name)} (READ_ONLY)")
+    db.raw_sql(f"USE {_sql_identifier(name)}")
     db.raw_sql("SET enable_external_access=false")
     db.raw_sql("SET ieee_floating_point_ops = false")
     return db
@@ -377,7 +384,7 @@ def get_http_secret(data_source, name, db_name):
     try:
         parsed = urlparse(db_name)
         scope = f"{parsed.scheme}://{parsed.netloc}"
-        secret_name = f"http_auth_{frappe.scrub(name)}"
+        secret_name = _sql_identifier(f"http_auth_{frappe.scrub(name)}")
 
         headers = frappe.parse_json(headers) if isinstance(headers, str) else headers
         headers_str = ", ".join(f"{_sql_string(k)}: {_sql_string(v)}" for k, v in headers.items())
@@ -396,3 +403,7 @@ def get_http_secret(data_source, name, db_name):
 
 def _sql_string(value) -> str:
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def _sql_identifier(value) -> str:
+    return '"' + str(value).replace('"', '""') + '"'

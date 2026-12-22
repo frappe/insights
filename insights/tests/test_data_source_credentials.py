@@ -9,6 +9,8 @@ the fields themselves rather than on the endpoints that read them.
 permlevel instead.
 """
 
+import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -17,7 +19,10 @@ import frappe
 from frappe.utils import set_request
 
 from insights.api import run_doc_method
-from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import get_http_secret
+from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import (
+    get_http_duckdb_connection,
+    get_http_secret,
+)
 from insights.tests.base import InsightsIntegrationTestCase
 from insights.tests.factories import DT, create_user, delete_users
 
@@ -198,3 +203,23 @@ class TestDuckDBHttpHeaders(unittest.TestCase):
         self.assertTrue(
             secret.endswith(r"extra_http_headers={'X-Team\'s-Key'='a\', \'X-Other\': \'b'}"), secret
         )
+
+    # @feature data-source.connect-duckdb
+    def test_a_source_whose_name_and_url_hold_quotes_attaches_as_one_database(self):
+        """Unquoted, each quote would end the SQL string or name it sits in."""
+        with tempfile.TemporaryDirectory() as folder:
+            url = os.path.join(folder, "team's.duckdb")
+            con = duckdb.connect(url)
+            con.execute("create table orders (id integer)")
+            con.close()
+
+            # with headers, the name names a secret too
+            for headers in (None, {"X-Key": "a"}):
+                with self.subTest(headers=headers):
+                    source = frappe._dict(http_headers=headers, is_ducklake=0)
+                    db = get_http_duckdb_connection(source, 'Team\'s "Source"', url)
+                    try:
+                        self.assertEqual(db.list_tables(), ["orders"])
+                        self.assertEqual(db.current_catalog, 'Team\'s "Source"')
+                    finally:
+                        db.disconnect()
