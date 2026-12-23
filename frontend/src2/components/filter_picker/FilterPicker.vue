@@ -30,15 +30,11 @@ const props = defineProps<{
 const model = defineModel<Filter[]>({ default: () => [] })
 
 defineSlots<{
-	trigger?: (props: { filter?: Filter; open: boolean; toggle: () => void }) => any
+	trigger?: (props: { filter?: Filter; open: boolean }) => any
 }>()
 
 // a host may bind `v-model:open`, e.g. to keep a hover-revealed toolbar shown while the popover is up
 const open = defineModel<boolean>('open', { default: false })
-
-function toggle() {
-	open.value = !open.value
-}
 
 const count = computed(() => model.value.length)
 /** the column mount holds at most one filter, and its trigger reads it */
@@ -78,7 +74,7 @@ const valueText = computed(() => {
 	<div class="inline-flex">
 		<Popover v-model:open="open" bare :align="column ? 'start' : 'end'" :offset="4">
 			<template #trigger>
-				<slot name="trigger" :filter="filter" :open="open" :toggle="toggle">
+				<slot name="trigger" :filter="filter" :open="open">
 					<Button v-if="column" variant="subtle" :class="count ? '' : 'text-ink-gray-5'">
 						<template #prefix>
 							<component
