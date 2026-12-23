@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import Mock, patch
@@ -803,6 +804,36 @@ class TestIbisRemoveColumns(IbisQueryBuilderTestCase):
                         bypasses.append(os.path.relpath(path, package))
 
         self.assertEqual(bypasses, [])
+
+
+class TestIbisUnion(IbisQueryBuilderTestCase):
+    def read_union(self, left, right):
+        connection = connect_duckdb()
+        builder = IbisQueryBuilder(self.make_query_doc([]))
+        builder.query = connection.sql(f"SELECT {left} AS value")
+        appended = connection.sql(f"SELECT {right} AS value")
+        with patch.object(builder, "get_table_or_query", return_value=(appended, set())):
+            union = builder.apply_union(_dict({"table": {}, "distinct": False}))
+        return union.execute()["value"].tolist()
+
+    # @feature query.union
+    def test_a_union_keeps_every_digit_and_time_of_day_of_both_tables(self):
+        cases = (
+            ("5::INTEGER", "5000000000::BIGINT", [5, 5000000000]),
+            ("5::BIGINT", "10.75::DECIMAL(21, 9)", [Decimal("5"), Decimal("10.75")]),
+            ("5::BIGINT", "10.75::DOUBLE", [5.0, 10.75]),
+            ("1.25::DECIMAL(18, 2)", "10.755::DECIMAL(21, 9)", [Decimal("1.25"), Decimal("10.755")]),
+            ("1.25::DECIMAL(3, 2)", "10.755::DOUBLE", [1.25, 10.755]),
+            (
+                "DATE '2026-01-01'",
+                "TIMESTAMP '2026-01-02 15:30:00'",
+                [pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-02 15:30:00")],
+            ),
+        )
+        for left, right, values in cases:
+            with self.subTest(left=left, right=right):
+                self.assertCountEqual(self.read_union(left, right), values)
+                self.assertCountEqual(self.read_union(right, left), values)
 
 
 DATE_DIFF_UNITS = ("second", "minute", "hour", "day")
