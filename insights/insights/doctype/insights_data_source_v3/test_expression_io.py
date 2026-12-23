@@ -193,7 +193,8 @@ class TestExpressionIsolation(UnitTestCase):
             {"execute": [datetime.date(2026, 1, 1), datetime.date(2026, 1, 2)], "sql": ["u1", "u1"]}
         )
 
-        self.assertEqual(count().op().arg.name, "execute")
+        # count() counts `execute IS NULL`, so the column is one level down
+        self.assertEqual(count().op().arg.arg.name, "execute")
         retention = get_retention_data("execute", "sql", "day")
         self.assertIn("retention", retention.columns)
 

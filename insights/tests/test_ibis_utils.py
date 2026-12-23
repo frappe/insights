@@ -1309,3 +1309,85 @@ class TestIbisWindowMinMax(InsightsIntegrationTestCase):
             with self.subTest(server=server), patch("ibis.mysql.connect", return_value=backend):
                 db = get_mariadb_connection(FakeDataSource())
                 self.assertEqual(isinstance(db.compiler, InsightsMySQLCompiler), rewrites)
+
+
+# the first column is null in three of five rows, and in every row of status "o"
+ROW_COUNT_ROWS = """
+SELECT CAST(NULL AS CHAR(9)) AS email, 'o' AS status, 1 AS id, CAST(NULL AS CHAR(9)) AS note
+UNION ALL SELECT NULL, 'o', 2, NULL
+UNION ALL SELECT NULL, 'c', 3, NULL
+UNION ALL SELECT 'a@x.io', 'c', 4, NULL
+UNION ALL SELECT 'b@x.io', 'c', 5, NULL
+"""
+COUNT_OF_ROWS = {"measure_name": "value", "column_name": "count", "aggregation": "count"}
+
+
+class TestIbisRowCount(IbisQueryBuilderTestCase):
+    def run_on_each_engine(self, *operations):
+        """The result of the operations over ROW_COUNT_ROWS, on DuckDB and on MariaDB."""
+        with db_connections():
+            site_db = frappe.get_doc("Insights Data Source v3", "Site DB")._get_ibis_backend()
+            for engine, db in (("duckdb", ibis.duckdb.connect()), ("mariadb", site_db)):
+                builder = IbisQueryBuilder(self.make_query_doc([]))
+                builder.query = db.sql(ROW_COUNT_ROWS)
+                for operation in operations:
+                    builder.query = builder.perform_operation(_dict(operation))
+                yield engine, builder.query.execute()
+
+    def summarize(self, measure, by=()):
+        dimensions = [{"column_name": c, "dimension_name": c, "data_type": "String"} for c in by]
+        return {"type": "summarize", "measures": [measure], "dimensions": dimensions}
+
+    # @feature query.summarize-row-count
+    def test_a_count_of_rows_includes_the_rows_whose_first_column_is_null(self):
+        only_open = {"type": "filter", "expression": {"type": "expression", "expression": "status == 'o'"}}
+        for engine, result in self.run_on_each_engine(self.summarize(COUNT_OF_ROWS)):
+            with self.subTest("ungrouped", engine=engine):
+                self.assertEqual(result["value"].tolist(), [5])
+        for engine, result in self.run_on_each_engine(self.summarize(COUNT_OF_ROWS, by=["status"])):
+            with self.subTest("grouped", engine=engine):
+                self.assertEqual(dict(zip(result["status"], result["value"], strict=True)), {"o": 2, "c": 3})
+        for engine, result in self.run_on_each_engine(only_open, self.summarize(COUNT_OF_ROWS)):
+            with self.subTest("filtered", engine=engine):
+                self.assertEqual(result["value"].tolist(), [2])
+
+    # @feature query.summarize-row-count
+    def test_a_count_expression_counts_rows_without_a_column_and_non_null_values_with_one(self):
+        for expression, expected in (
+            ("count()", 5),
+            ("count(where=status == 'c')", 3),
+            ("count_if(status == 'o')", 2),
+            ("count_if(status == 'missing')", 0),
+            # a condition that is null in every row: ibis makes a conditional COUNT(*)
+            # a SUM on MySQL, which would be null here
+            ("count_if(note == 'x')", 0),
+            ("count(email)", 2),
+            ("count_if(status == 'o', email)", 0),
+            ("count_if(status == 'c', email)", 2),
+        ):
+            measure = {
+                "measure_name": "value",
+                "expression": {"type": "expression", "expression": expression},
+                "data_type": "Integer",
+            }
+            for engine, result in self.run_on_each_engine(self.summarize(measure)):
+                with self.subTest(expression=expression, engine=engine):
+                    self.assertEqual(result["value"].tolist(), [expected])
+
+    # @feature query.summarize-row-count
+    def test_a_windowed_count_counts_the_rows_of_its_group(self):
+        for expression, expected in (
+            ("count(group_by=status)", {1: 2, 2: 2, 3: 3, 4: 3, 5: 3}),
+            # order_by does not make it a running count
+            ("count(group_by=status, order_by=id)", {1: 2, 2: 2, 3: 3, 4: 3, 5: 3}),
+            ("count(email, group_by=status)", {1: 0, 2: 0, 3: 2, 4: 2, 5: 2}),
+        ):
+            mutate = {
+                "type": "mutate",
+                "new_name": "value",
+                "data_type": "Integer",
+                "expression": {"type": "expression", "expression": expression},
+            }
+            for engine, result in self.run_on_each_engine(mutate):
+                with self.subTest(expression=expression, engine=engine):
+                    self.assertEqual(dict(zip(result["id"], result["value"], strict=True)), expected)

@@ -1668,7 +1668,8 @@ class IbisQueryBuilder:
         if measure.column_name == "count" and measure.aggregation == "count":
             first_column = self.query.columns[0]
             first_column = self.query[first_column]
-            return first_column.count().name(measure.measure_name)
+            # isnull() is never null, so this counts every row; see functions.count for why not COUNT(*)
+            return first_column.isnull().count().name(measure.measure_name)
 
         if "expression" in measure:
             column = self.evaluate_expression(measure.expression.expression, name=measure.measure_name)

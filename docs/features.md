@@ -60,6 +60,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | query.summarize | A user groups rows by a dimension and aggregates measures. |
 | query.summarize-grain | A date dimension in a summarize groups at a grain, and a time column only at a clock grain. |
 | query.summarize-aggregations | A measure aggregates as sum, count, average, min, max or distinct count. |
+| query.summarize-row-count | Count of rows, `count()` and `count_if(condition)` count every row, also one whose first column is empty. With a column, they count its non-null values. |
 | query.summarize-currency-carried | A money measure carries its currency code beside it, hidden from column lists and exports. |
 | query.order-by | A user sorts the result by a column, ascending or descending. |
 | query.limit | A user caps the number of rows the query returns. |
