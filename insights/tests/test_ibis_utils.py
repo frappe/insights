@@ -1375,6 +1375,24 @@ class TestIbisRowCount(IbisQueryBuilderTestCase):
                     self.assertEqual(result["value"].tolist(), [expected])
 
     # @feature query.summarize-row-count
+    def test_a_row_count_on_sql_server_counts_a_value_and_not_a_predicate(self):
+        """T-SQL has no boolean value, so it rejects `COUNT([email] IS NULL)`."""
+        conditional = {
+            "measure_name": "open",
+            "expression": {"type": "expression", "expression": "count_if(status == 'o')"},
+            "data_type": "Integer",
+        }
+        for measure, counted in (
+            (COUNT_OF_ROWS, "COUNT(IIF([t0].[email] IS NULL, 1, 1))"),
+            (conditional, "COUNT(IIF([t0].[status] = 'o', IIF([t0].[email] IS NULL, 1, 1), NULL))"),
+        ):
+            builder = IbisQueryBuilder(self.make_query_doc([]))
+            builder.query = ibis.table({"email": "string", "status": "string"}, name="users")
+            query = builder.apply_summary(_dict(self.summarize(measure)))
+            with self.subTest(measure=measure["measure_name"]):
+                self.assertIn(counted, " ".join(ibis.to_sql(query, dialect="mssql").split()))
+
+    # @feature query.summarize-row-count
     def test_a_windowed_count_counts_the_rows_of_its_group(self):
         for expression, expected in (
             ("count(group_by=status)", {1: 2, 2: 2, 3: 3, 4: 3, 5: 3}),
