@@ -60,6 +60,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | query.summarize | A user groups rows by a dimension and aggregates measures. |
 | query.summarize-grain | A date dimension in a summarize groups at a grain, and a time column only at a clock grain. |
 | query.summarize-aggregations | A measure aggregates as sum, count, average, min, max or distinct count. |
+| query.summarize-row-count | Count of rows, `count()` and `count_if(condition)` count every row, also one whose first column is empty. With a column, they count its non-null values. |
 | query.summarize-currency-carried | A money measure carries its currency code beside it, hidden from column lists and exports. |
 | query.order-by | A user sorts the result by a column, ascending or descending. |
 | query.limit | A user caps the number of rows the query returns. |
@@ -379,6 +380,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | data-source.connect-postgres | A user connects a PostgreSQL database, naming a schema. |
 | data-source.connect-clickhouse | A user connects a ClickHouse database. |
 | data-source.connect-duckdb | A user connects a DuckDB file by URL. |
+| data-source.local-file-in-private-files | A local DuckDB or SQLite source opens only a file inside the site's private files; a name that leads out is refused before anything is opened. |
 | data-source.test-connection | A user tests a new connection before adding it and the result reports. |
 | data-source.ssl | A user encrypts a connection, and a CA certificate turns encryption into verification. |
 | data-source.connection-error-detail | A failed connection tells everyone it failed and only whoever may edit the source why. |
