@@ -1,3 +1,4 @@
+import calendar
 import datetime
 import operator
 from contextlib import contextmanager, suppress
@@ -15,6 +16,7 @@ from frappe.utils.data import (
     get_year_ending,
     get_year_start,
     getdate,
+    now_datetime,
     nowdate,
 )
 from sqlalchemy import Column, select, table
@@ -230,6 +232,9 @@ class Functions:
 
 
 def handle_timespan(column, timespan):
+    window = time_window(read_timespan(timespan)[0])
+    if window:
+        return within_instants(column, *window)
     return within_days(column, *resolve_timespan(timespan))
 
 
@@ -240,6 +245,17 @@ def resolve_timespan(timespan) -> tuple[datetime.date, datetime.date]:
     read a span the same way.
     """
     return get_window(*read_timespan(timespan))
+
+
+def resolve_instants(timespan) -> tuple[datetime.datetime, datetime.datetime]:
+    """The stretch a `within` value covers, from its first instant to the first
+    instant past it: a day span from midnight, a time span to the minute."""
+    span, anchor = read_timespan(timespan)
+    window = time_window(span)
+    if window:
+        return window
+    first, last = get_window(span, anchor)
+    return midnight(first), midnight(last + datetime.timedelta(days=1))
 
 
 def reading_day():
@@ -305,6 +321,7 @@ DATE_UNITS = (
     "quarter",
     "year",
     "fiscal year",
+    "fiscal quarter",
 )
 
 
@@ -347,7 +364,9 @@ def get_current_date_range(unit, anchor=None):
     if unit == "year":
         return [get_year_start(today), get_year_ending(today)]
     if unit == "fiscal year":
-        return [get_fy_start(today), get_fiscal_year_ending(today)]
+        return get_fiscal_period(today, 12)
+    if unit == "fiscal quarter":
+        return get_fiscal_period(today, 3)
 
 
 def get_fiscal_year_start_date():
@@ -371,21 +390,30 @@ def get_erpnext_fiscal_year_start():
     )
 
 
-def get_fy_start(date):
+def get_fiscal_period(date, months, shift=0):
+    """The fiscal year (12 months) or quarter (3) `date` falls in, or the one
+    `shift` periods away, as [start, end].
+
+    Periods start on the configured fiscal start day, every `months` months from
+    it; in a month shorter than that day, on its last day. So a period is moved
+    by counting periods, never by adding months to a start.
+    """
     fy_start = get_fiscal_year_start_date()
-    dt = getdate(date)  # eg. 2019-01-01
-    if dt.month < fy_start.month:
-        return getdate(f"{dt.year - 1}-{fy_start.month}-{fy_start.day}")  # eg. 2018-04-01
-    return getdate(f"{dt.year}-{fy_start.month}-{fy_start.day}")  # eg. 2019-04-01
+    dt = getdate(date)
+    months_in = dt.year * 12 + dt.month - fy_start.month
+    if dt.day < _fiscal_day(dt.year, dt.month, fy_start.day):
+        months_in -= 1
+    start = fy_start.month - 1 + months_in - months_in % months + shift * months
+
+    def nth_month(index):
+        year, month = divmod(index, 12)
+        return datetime.date(year, month + 1, _fiscal_day(year, month + 1, fy_start.day))
+
+    return [nth_month(start), nth_month(start + months) - datetime.timedelta(days=1)]
 
 
-def get_fiscal_year_ending(date):
-    fy_start = get_fiscal_year_start_date()
-    fy_end = add_to_date(fy_start, years=1, days=-1)
-    dt = getdate(date)  # eg. 2019-04-01
-    if dt.month < fy_start.month:
-        return getdate(f"{dt.year}-{fy_end.month}-{fy_end.day}")  # eg. 2018-03-31
-    return getdate(f"{dt.year + 1}-{fy_end.month}-{fy_end.day}")  # eg. 2019-03-31
+def _fiscal_day(year, month, day):
+    return min(day, calendar.monthrange(year, month)[1])
 
 
 def get_directional_date_range(direction, unit, number_of_unit, anchor=None):
@@ -427,8 +455,13 @@ def get_directional_date_range(direction, unit, number_of_unit, anchor=None):
         ]
     if unit == "fiscal year":
         dates = [
-            get_fy_start(add_to_date(today, years=start)),
-            get_fiscal_year_ending(add_to_date(today, years=end)),
+            get_fiscal_period(today, 12, start)[0],
+            get_fiscal_period(today, 12, end)[1],
+        ]
+    if unit == "fiscal quarter":
+        dates = [
+            get_fiscal_period(today, 3, start)[0],
+            get_fiscal_period(today, 3, end)[1],
         ]
 
     if isinstance(dates[0], str):
@@ -462,7 +495,8 @@ def parse_span(span: str) -> Span | None:
         … (include current)     extends a "last" or "next" span over the current
 
     A "last" or "next" span that names no count covers one period: "last month"
-    reads as "last 1 month".
+    reads as "last 1 month". A span counted in minutes or hours is read by
+    `parse_time_span` instead.
 
     One parser for this runtime. The browser reads the same grammar, in
     `frontend/src2/helpers/span_grammar.ts`, which is also where the grammar is
@@ -495,6 +529,47 @@ def parse_span(span: str) -> Span | None:
     count = max(1, int(tail[0])) if counted else 1
     unit = _span_unit_word(" ".join(tail[1:] if counted else tail))
     return Span(head, unit, count, include_current) if unit else None
+
+
+TIME_UNITS = ("minute", "hour")
+
+
+def parse_time_span(span) -> tuple[str, int, str] | None:
+    """A span counted in minutes or hours, read as (shape, count, unit).
+
+        last <N> minutes|hours  the N units up to now
+        next <N> minutes|hours  the N units from now
+
+    Unlike a day span, it does not cover whole periods: "last 1 hour" at 14:20
+    starts at 13:20, which is what a reader watching a live system means. So it
+    has no "current", "to date" or "(include current)" form.
+    """
+    if not isinstance(span, str):
+        return None
+    words = " ".join(span.lower().split()).split(" ")
+    if len(words) != 3 or words[0] not in ("last", "next") or not words[1].isdigit():
+        return None
+    unit = words[2][:-1] if words[2].endswith("s") else words[2]
+    if unit not in TIME_UNITS:
+        return None
+    return words[0], max(1, int(words[1])), unit
+
+
+def time_window(span) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """The instants a minute or hour span covers, as (start, end), or nothing
+    for any other span.
+
+    It resolves against the time the chart is read, in the system time zone
+    that `now()` and the stored Datetime values use, so a refresh moves it. A
+    pinned `reading_day` names a day, not a time, and does not move it.
+    """
+    parsed = parse_time_span(span)
+    if not parsed:
+        return None
+    shape, count, unit = parsed
+    now = now_datetime().replace(microsecond=0)
+    length = datetime.timedelta(**{f"{unit}s": count})
+    return (now - length, now) if shape == "last" else (now, now + length)
 
 
 def _span_unit_word(words: str) -> str | None:
@@ -585,9 +660,14 @@ def shift_anchor(anchor: datetime.date, unit: str, count: int) -> datetime.date:
         return getdate(add_to_date(anchor, months=count))
     if unit == "quarter":
         return getdate(add_to_date(anchor, months=3 * count))
-    # a fiscal year is twelve months long wherever it starts, so it moves by the year
-    if unit == "year" or unit == "fiscal year":
+    if unit == "year":
         return getdate(add_to_date(anchor, years=count))
+    if unit in ("fiscal quarter", "fiscal year"):
+        # the same day of the period, kept inside the moved period: a start day
+        # a shorter month moved would otherwise land in the period beside it
+        months = 3 if unit == "fiscal quarter" else 12
+        start, end = get_fiscal_period(anchor, months, count)
+        return min(max(getdate(add_to_date(anchor, months=months * count)), start), end)
 
     raise Exception(f"Invalid shift unit - {unit}")
 
@@ -612,13 +692,7 @@ def typed_instant(column, instant: datetime.datetime):
     return ibis.literal(instant, type=column.type())
 
 
-def day_bounds(column, first, last):
-    """The column, the start of day `first` and the start of the day after `last`.
-
-    A column that holds dates as text is compared as text, against bare dates:
-    ISO text sorts as the dates it spells, and a cast fails the whole query on
-    one value that is not a date.
-    """
+def refuse_time_column(column):
     if column.type().is_time():
         frappe.throw(
             frappe._("{0} is a Time column and names no day, so no span can filter it").format(
@@ -626,6 +700,16 @@ def day_bounds(column, first, last):
             ),
             QueryRefused,
         )
+
+
+def day_bounds(column, first, last):
+    """The column, the start of day `first` and the start of the day after `last`.
+
+    A column that holds dates as text is compared as text, against bare dates:
+    ISO text sorts as the dates it spells, and a cast fails the whole query on
+    one value that is not a date.
+    """
+    refuse_time_column(column)
     start = midnight(getdate(first))
     end = midnight(getdate(last) + datetime.timedelta(days=1))
     if not is_calendar(column):
@@ -636,6 +720,31 @@ def day_bounds(column, first, last):
 def within_days(column, first, last):
     column, start, end = day_bounds(column, first, last)
     return (column >= start) & (column < end)
+
+
+def minute_bounds(column, first, last):
+    """The column, the start of minute `first` and the start of the minute after
+    `last`: a time written to the minute names that whole minute, as a bare date
+    names its whole day. See `day_bounds`."""
+    refuse_time_column(column)
+    end = last + datetime.timedelta(minutes=1)
+    if not is_calendar(column):
+        return column, first.isoformat(" "), end.isoformat(" ")
+    return column, typed_instant(column, first), typed_instant(column, end)
+
+
+def within_minutes(column, first, last):
+    column, start, end = minute_bounds(column, first, last)
+    return (column >= start) & (column < end)
+
+
+def within_instants(column, start, end):
+    """The rows from `start` to `end`, both included: the last minute of a
+    rolling span ends now, and a row stamped now is in it."""
+    refuse_time_column(column)
+    if not is_calendar(column):
+        return (column >= start.isoformat(" ")) & (column <= end.isoformat(" "))
+    return (column >= typed_instant(column, start)) & (column <= typed_instant(column, end))
 
 
 class BinaryOperations:

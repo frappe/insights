@@ -4,6 +4,7 @@
 import { mountVueIsland } from '@framework/ui/island'
 import { frappeRequest, setConfig } from 'frappe-ui'
 import { APP_PATH } from '../app_path'
+import { dropShownRejection } from '../helpers'
 import { setRouter } from '../helpers/navigation'
 import session from '../session'
 import { configureIsland } from './configure'
@@ -16,6 +17,9 @@ declare global {
 }
 
 setConfig('resourceFetcher', frappeRequest)
+
+// a refusal the island already showed as a toast is not also an uncaught error
+window.addEventListener('unhandledrejection', dropShownRejection)
 
 // frappe-ui reads the CSRF token from `window`, but desk sets it on `frappe`.
 // Without this, the server rejects every write the island makes.
@@ -35,10 +39,14 @@ setRouter({
 	// named SPA route gives an empty href, and the island shows no link for it.
 	resolveHref: (to) =>
 		typeof to === 'string' ? `${window.location.origin}${APP_PATH}${to}` : '',
-	// the host owns the page, so leaving the island is a full page load
+	// The host owns the page, so the Insights page opens in a tab of its own and
+	// the host stays where the reader left it. Every way into Insights from desk
+	// opens this way, desk's own Edit included. A blocked tab falls back to
+	// leaving the host
 	navigate: (to) => {
-		if (typeof to === 'string')
-			window.location.assign(`${window.location.origin}${APP_PATH}${to}`)
+		if (typeof to !== 'string') return
+		const url = `${window.location.origin}${APP_PATH}${to}`
+		if (!window.open(url, '_blank')) window.location.assign(url)
 	},
 })
 

@@ -11,6 +11,7 @@ from frappe.model.document import Document
 from ibis import BaseBackend
 
 import insights
+from insights.compat import ServiceUnavailableError
 from insights.insights.doctype.insights_table_link_v3.insights_table_link_v3 import (
     InsightsTableLinkv3,
 )
@@ -18,17 +19,19 @@ from insights.insights.doctype.insights_table_v3.insights_table_v3 import (
     InsightsTablev3,
 )
 from insights.insights.doctype.insights_table_v3.table_rename import rename_tables
+from insights.request_cleanup import after_request, db_connections  # noqa: F401
 from insights.telemetry import capture, error_kind
 
 from .connectors.bigquery import get_bigquery_connection
 from .connectors.clickhouse import get_clickhouse_connection
-from .connectors.duckdb import get_duckdb_connection
+from .connectors.duckdb import get_duckdb_connection, is_remote_duckdb
 from .connectors.frappe_db import (
     get_frappedb_connection,
     get_frappedb_table_links,
     get_sitedb_connection,
     is_frappe_db,
 )
+from .connectors.local_files import get_local_database_path
 from .connectors.mariadb import get_mariadb_connection
 from .connectors.mssql import get_mssql_connection
 from .connectors.postgresql import get_postgres_connection
@@ -199,6 +202,15 @@ class InsightsDataSourceDocument:
             if not self.get(field):
                 frappe.throw(f"{field} is mandatory for {self.database_type} Database")
 
+        if self.database_type == "DuckDB" and is_remote_duckdb(self.database_name):
+            return
+        extension = ".sqlite" if self.database_type == "SQLite" else ".duckdb"
+        try:
+            get_local_database_path(self.database_name, extension)
+        except frappe.ValidationError:
+            # the connectors raise it bare; whoever saves the source should read why
+            frappe.throw(frappe._("The database file must be inside the site's private files folder"))
+
     def validate_remote_db_fields(self):
         if self.connection_string:
             return
@@ -284,6 +296,9 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
 
         try:
             db: BaseBackend = self._get_db_connection()
+        except ServiceUnavailableError:
+            # a busy answer, such as a full data store, is not a failed connection: the client retries it
+            raise
         except Exception as e:
             self.throw_connection_error(e)
 
@@ -318,7 +333,7 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
 
         Only supported for local DuckDB data sources.
         """
-        if self.database_type != "DuckDB" or (self.database_name or "").startswith("http"):
+        if self.database_type != "DuckDB" or is_remote_duckdb(self.database_name):
             raise NotImplementedError(
                 f"write_connection() is only supported for local DuckDB data sources, not '{self.database_type}'"
             )
@@ -345,6 +360,10 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
         if self.is_frappe_db:
             return get_frappedb_connection(self)
         if self.type == "REST API":
+            from insights.insights.doctype.insights_data_source_v3.data_warehouse import take_data_store_slot
+
+            # its tables live in the data store, and are read as data store tables are
+            take_data_store_slot()
             return insights.warehouse.get_connection(self.schema)
         if self.database_type == "MariaDB":
             return get_mariadb_connection(self)
@@ -394,10 +413,36 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
         stored before that was the case may still have the prefix — so accept both.
         """
         schemas = self.get_postgres_schemas()
-        schema, separator, table = table_name.partition(".")
-        if separator and schema in schemas:
-            return schema, table
+        # a schema name may itself have a dot
+        for schema in sorted(schemas, key=len, reverse=True):
+            if table_name.startswith(f"{schema}."):
+                return schema, table_name[len(schema) + 1 :]
         return schemas[0], table_name
+
+    def sql_table_name(self, table: str, schema: str | None = None) -> str | None:
+        """The table a SQL query reads as `schema.table` or `table`, named as `get_table_list`
+        lists it.
+
+        PostgreSQL reads an unqualified name from the first schema in the search path that
+        has it, and the connection sets the search path to `schema`.
+
+        None when this data source does not read `schema`: binding the bare name would
+        read a same-named table in another schema.
+        """
+        if self.database_type != "PostgreSQL":
+            return None if schema else table
+
+        schemas = self.get_postgres_schemas()
+        if schema:
+            if schema not in schemas:
+                return None
+            schemas = [schema]
+
+        names = [self.format_table_name(table, s) for s in schemas]
+        listed = frappe.get_all(
+            "Insights Table v3", filters={"data_source": self.name, "table": ("in", names)}, pluck="table"
+        )
+        return next((name for name in names if name in listed), names[0])
 
     def table_identity(self, table_name: str) -> str:
         """Name the remote table `table_name` points at, free of the spelling of the day.
@@ -431,11 +476,12 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
                 tables.extend(self.format_table_name(table, schema) for table in schema_tables)
             return tables
 
-        contains_special_chars = re.search(r"[^a-zA-Z0-9_]", database_name)
-        if not contains_special_chars:
-            return db.list_tables()
-
-        return db.list_tables(database=database_name)
+        # The connection is already scoped to database_name, so naming it again adds
+        # nothing and ibis reads a name containing dots as a table hierarchy, which
+        # fails for a database called e.g. `mydev.domain.net` (frappe/insights#1604).
+        # Passing it quoted is not an option either: ibis quotes identifiers itself,
+        # which is what #1179 had to undo.
+        return db.list_tables()
 
     @property
     def source_type(self):
@@ -448,7 +494,12 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
         Every test arrives here, the button and the save alike, so the outcome
         is counted once. What the driver said stays here. Only the kind of
         failure travels. The message and the host it names do not.
+
+        A test runs on the document as the caller sent it, but with the saved
+        password wherever it left one blank. So only who may change the source
+        may test it.
         """
+        self.check_permission("write")
         try:
             self.attempt_connection()
         except Exception as e:
@@ -558,28 +609,6 @@ class InsightsDataSourcev3(InsightsDataSourceDocument, Document):
         if self.type == "REST API":
             return remote_db.table(table_name, database=self.schema)
         return remote_db.table(table_name)
-
-
-def after_request():
-    closed = {}
-    for name, db in insights.db_connections.items():
-        try:
-            db.disconnect()
-            closed[name] = True
-        except Exception:
-            frappe.log_error(title=f"Failed to disconnect db connection for {name}")
-
-    for name in closed:
-        del insights.db_connections[name]
-
-
-@contextmanager
-def db_connections():
-    """Context manager to ensure database connections are cleaned up."""
-    try:
-        yield
-    finally:
-        after_request()
 
 
 def db_type_to_sqlglot_dialect(db_type: str) -> str | None:

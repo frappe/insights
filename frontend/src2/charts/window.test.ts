@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import session from '../session'
 import type { ChartConfig } from '../types/chart.types'
 import {
 	LAST_YEAR,
@@ -9,7 +10,7 @@ import {
 	choiceOfPeriod,
 	labelOfChoice,
 	lastSpanSentence,
-	previousWindowShift,
+	previousWindowLabel,
 	periodOf,
 	periodOfChoice,
 	windowChoiceGroups,
@@ -45,24 +46,28 @@ describe('the periods the picker writes', () => {
 			'to date:quarter': { span: 'quarter to date' },
 			'to date:year': { span: 'year to date' },
 			'to date:fiscal year': { span: 'fiscal year to date' },
+			'to date:fiscal quarter': { span: 'fiscal quarter to date' },
 			'current:day': { span: 'current day' },
 			'current:week': { span: 'current week' },
 			'current:month': { span: 'current month' },
 			'current:quarter': { span: 'current quarter' },
 			'current:year': { span: 'current year' },
 			'current:fiscal year': { span: 'current fiscal year' },
+			'current:fiscal quarter': { span: 'current fiscal quarter' },
 			'last:day': { span: 'last 3 days' },
 			'last:week': { span: 'last 3 weeks' },
 			'last:month': { span: 'last 3 months' },
 			'last:quarter': { span: 'last 3 quarters' },
 			'last:year': { span: 'last 3 years' },
 			'last:fiscal year': { span: 'last 3 fiscal years' },
+			'last:fiscal quarter': { span: 'last 3 fiscal quarters' },
 			'grain:day': { grain: 'day' },
 			'grain:week': { grain: 'week' },
 			'grain:month': { grain: 'month' },
 			'grain:quarter': { grain: 'quarter' },
 			'grain:year': { grain: 'year' },
 			'grain:fiscal year': { grain: 'fiscal_year' },
+			'grain:fiscal quarter': { grain: 'fiscal_quarter' },
 		})
 
 		periods.forEach(([choice, period]) => expect(choiceOfPeriod(period)).toBe(choice))
@@ -186,22 +191,23 @@ describe('the period a card reads', () => {
 	})
 })
 
-describe('the window a comparison shifts to', () => {
+describe('what a comparison with the span before is called', () => {
 	// @feature charts.number-comparison charts.number-period-include-current
-	it('moves the span back by its own length, so the two windows never overlap', () => {
-		expect(previousWindowShift('month to date')).toEqual({ unit: 'month', count: -1 })
-		expect(previousWindowShift('current quarter')).toEqual({ unit: 'quarter', count: -1 })
-		expect(previousWindowShift('last 3 months')).toEqual({ unit: 'month', count: -3 })
+	it('names the whole periods the span steps back by, so the two spans never overlap', () => {
+		expect(previousWindowLabel('current month')).toBe('vs previous month')
+		expect(previousWindowLabel('current quarter')).toBe('vs previous quarter')
+		expect(previousWindowLabel('last 30 days')).toBe('vs previous 30 days')
+		expect(previousWindowLabel('last 3 months')).toBe('vs previous 3 months')
 		// The current period is part of the span, so the span before it is one
-		// period further back.
-		expect(previousWindowShift('last 3 months (include current)')).toEqual({
-			unit: 'month',
-			count: -4,
-		})
-		expect(previousWindowShift('fiscal year to date')).toEqual({
-			unit: 'fiscal year',
-			count: -1,
-		})
+		// period longer.
+		expect(previousWindowLabel('last 30 days (include current)')).toBe('vs previous 31 days')
+		expect(previousWindowLabel('last 3 months (include current)')).toBe('vs previous 4 months')
+	})
+
+	// @feature charts.number-comparison
+	it('names a to-date span by the same part of the period before', () => {
+		expect(previousWindowLabel('month to date')).toBe('vs same period last month')
+		expect(previousWindowLabel('fiscal year to date')).toBe('vs same period last fiscal year')
 	})
 
 	// @feature charts.number-comparison
@@ -209,16 +215,13 @@ describe('the window a comparison shifts to', () => {
 		// A hand-written span the picker never lists. `_span_periods` counts it
 		// as one, so the card fetches the month before — and a caption that could
 		// not read the span left that figure unworded.
-		expect(previousWindowShift('last month')).toEqual({ unit: 'month', count: -1 })
-		expect(previousWindowShift('last fiscal year')).toEqual({
-			unit: 'fiscal year',
-			count: -1,
-		})
+		expect(previousWindowLabel('last month')).toBe('vs previous month')
+		expect(previousWindowLabel('last fiscal year')).toBe('vs previous fiscal year')
 	})
 
 	// @feature charts.number-comparison
-	it('names no shift for a card with no window', () => {
-		expect(previousWindowShift(undefined)).toBeUndefined()
+	it('names nothing for a card with no window', () => {
+		expect(previousWindowLabel(undefined)).toBeUndefined()
 	})
 })
 
@@ -227,7 +230,7 @@ describe('what a shifted window is called', () => {
 	it('words the shift, so a year back needs no typing', () => {
 		expect(windowShiftLabel(LAST_YEAR)).toBe('vs same period last year')
 		expect(windowShiftLabel({ unit: 'month', count: -1 })).toBe('vs same period last month')
-		expect(windowShiftLabel({ unit: 'month', count: -3 })).toBe('vs same period 3 months ago')
+		expect(windowShiftLabel({ unit: 'month', count: -3 })).toBeUndefined()
 		expect(windowShiftLabel({ unit: 'fiscal year', count: -1 })).toBe(
 			'vs same period last fiscal year',
 		)
@@ -258,6 +261,17 @@ describe('how a window prints', () => {
 			'May, 2026 – August, 2026',
 		)
 		expect(formatWindowLabel('last 2 quarters', '2026-01-01')).toBe('Q1, 2026 – Q2, 2026')
+	})
+
+	// @feature charts.number-period query.fiscal-quarter
+	it('counts fiscal quarters from the fiscal start day', () => {
+		const start = session.site.fiscal_year_start
+		session.site.fiscal_year_start = '2020-01-31'
+		// 30 Apr + 6 months is 30 Oct, a day before the quarter that opens on 31 Oct
+		expect(formatWindowLabel('last 3 fiscal quarters', '2025-04-30')).toBe(
+			'Q2 FY25-26 – Q4 FY25-26',
+		)
+		session.site.fiscal_year_start = start
 	})
 
 	// @feature charts.number-period

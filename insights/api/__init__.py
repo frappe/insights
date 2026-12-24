@@ -9,7 +9,9 @@ from frappe.handler import is_valid_http_method, is_whitelisted
 from frappe.monitor import add_data_to_monitor
 
 import insights
+from insights.compat import NOT_RATE_LIMITED, get_currency_precision
 from insights.decorators import insights_whitelist
+from insights.desk import can_show_charts_in_desk
 from insights.insights.doctype.insights_data_source_v3.ibis_utils import (
     get_columns_from_schema,
 )
@@ -22,8 +24,11 @@ from insights.insights.doctype.insights_team.insights_team import (
 )
 from insights.insights.query_builders.sql_functions import get_fiscal_year_start_date
 from insights.permissions import can_download
+from insights.resolver import DASHBOARD, may_read
 from insights.telemetry import get_entry
-from insights.utils import get_currency_symbols, get_owned_file
+from insights.upgrade import ITEM as UPGRADE_ITEM
+from insights.upgrade import is_upgrade_admin, item_filters, upgrade_unseen
+from insights.utils import get_currencies, get_owned_file
 
 
 @insights_whitelist()
@@ -60,13 +65,13 @@ def get_security_update():
             }
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - the payload is the site's country and
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"], **NOT_RATE_LIMITED)  # nosemgrep - the payload is the site's number format and  # fmt: skip
 # currency, which a public dashboard already prints
 def get_site_info():
     """Settings of the site, not of whoever reads it. A guest opening a public
     dashboard needs them to print an amount the way the workbook does."""
     return {
-        "country": frappe.db.get_single_value("System Settings", "country"),
+        "number_format": frappe.db.get_single_value("System Settings", "number_format"),
         # `docs/telemetry.md` puts app_version and entry on every event.
         # developer_mode decides whether an author may export a workbook to an
         # app. Guests get none of them.
@@ -86,6 +91,10 @@ def get_site_info():
         # through the server's own fallback, so an unset field does not put the
         # two calendars a quarter apart
         "fiscal_year_start": get_fiscal_year_start_date().isoformat(),
+        "currency_precision": get_currency_precision(),
+        # Datetime values are stored, shown and filtered in it, and the browser
+        # does not convert them, so a time picker names it
+        "time_zone": frappe.utils.get_system_timezone(),
         **get_currency_info(),
     }
 
@@ -102,7 +111,7 @@ def get_currency_info():
     # System Settings writes the default only when the field changes, so read the
     # field too — a site installed with a currency has never "changed" it
     currency = frappe.db.get_default("currency") or frappe.db.get_single_value("System Settings", "currency")
-    return {"currency": currency or None, "currency_symbols": get_currency_symbols([currency])}
+    return {"currency": currency or None, "currency_symbols": get_currencies([currency])}
 
 
 @frappe.whitelist()
@@ -112,19 +121,23 @@ def get_user_info():
     is_admin = "Insights Admin" in roles
 
     user = frappe.db.get_value(
-        "User", frappe.session.user, ["first_name", "last_name", "user_type", "language"], as_dict=1
+        "User", frappe.session.user, ["email", "first_name", "last_name", "user_type", "language"], as_dict=1
     )
 
     locale = user.get("language") or frappe.db.get_single_value("System Settings", "language") or "en"
 
     has_demo_data = False
+    has_workbooks = False
     if is_admin:
         from insights.setup.setup_wizard import check_demo_data_exists
 
         has_demo_data = check_demo_data_exists()
+        # the workbooks an app ships are not the site's own
+        has_workbooks = bool(frappe.db.exists("Insights Workbook", {"is_standard": 0}))
 
     return {
-        "email": frappe.session.user,
+        "user_id": frappe.session.user,
+        "email": user.get("email"),
         "first_name": user.get("first_name"),
         "last_name": user.get("last_name"),
         "is_admin": is_admin,
@@ -135,7 +148,24 @@ def get_user_info():
         "locale": locale,
         "has_desk_access": user.get("user_type") == "System User",
         "has_demo_data": has_demo_data,
+        "has_workbooks": has_workbooks,
+        "upgrade_unseen": upgrade_unseen(),
+        "owns_workbooks": bool(frappe.db.exists("Insights Workbook", {"owner": frappe.session.user})),
+        "upgrade_item_count": frappe.db.count(UPGRADE_ITEM, {**item_filters(), "status": "Open"}),
+        "is_upgrade_admin": is_upgrade_admin(),
+        # what the upgrade wizard's welcome shows only to those who can do it
+        "reads_standard_dashboards": reads_standard_dashboards(),
+        "can_show_in_desk": can_show_charts_in_desk(),
     }
+
+
+def reads_standard_dashboards() -> bool:
+    """Whether the user may open a shipped dashboard. A View decides it, as it
+    does for a reader with no Insights role, whom `frappe.get_list` refuses."""
+    return any(
+        may_read(frappe.get_cached_doc(DASHBOARD, name))
+        for name in frappe.get_all(DASHBOARD, filters={"is_standard": 1}, pluck="name")
+    )
 
 
 def get_csv_file(filename: str):

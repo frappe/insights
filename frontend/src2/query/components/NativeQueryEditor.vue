@@ -3,9 +3,10 @@ import { toast } from 'frappe-ui'
 import { Wand2 } from 'lucide-vue-next'
 import { computed, h, inject, ref } from 'vue'
 import Code from '../../components/Code.vue'
+import { useIsMobile } from '../../composables/useIsMobile'
+import { workbookKey } from '../../workbook/workbook_key'
 import { useShortcut } from '../../composables/useShortcut'
-import useDataSourceStore from '../../data_source/data_source'
-import { wheneverChanges } from '../../helpers'
+import { useSourceSchema } from '../../data_source/data_source'
 import { __ } from '../../translation'
 import { Query } from '../query'
 import ResultPane from '../../components/result_pane/ResultPane.vue'
@@ -18,6 +19,8 @@ import DataSourceSelector from './source_selector/DataSourceSelector.vue'
 
 const query = inject<Query>('query')!
 const $find = ref<HTMLElement>()
+const isMobile = useIsMobile()
+const workbook = inject(workbookKey)!
 query.autoExecute = false
 query.ensureResult()
 
@@ -71,37 +74,23 @@ function insertTextIntoEditor(text: string) {
 	}
 }
 
-const dataSourceSchema = ref<Record<string, any>>({})
-const dataSourceStore = useDataSourceStore()
-wheneverChanges(
-	data_source,
-	() => {
-		if (!data_source.value) {
-			dataSourceSchema.value = {}
-			return
-		}
-		dataSourceStore.getSchema(data_source.value).then((schema: any) => {
-			dataSourceSchema.value = schema
-		})
-	},
-	{ immediate: true },
-)
+const sourceSchema = useSourceSchema(data_source)
 const completions = computed(() => {
-	if (!Object.keys(dataSourceSchema.value).length)
+	if (!Object.keys(sourceSchema.schema).length)
 		return {
 			schema: {},
 			tables: [],
 		}
 
 	const schema: Record<string, any> = {}
-	Object.entries(dataSourceSchema.value).forEach(([table, tableData]) => {
+	Object.entries(sourceSchema.schema).forEach(([table, tableData]) => {
 		schema[table] = tableData.columns.map((column: any) => ({
 			label: column.label,
 			detail: column.type,
 		}))
 	})
 
-	const tables = Object.entries(dataSourceSchema.value).map(([table, tableData]) => ({
+	const tables = Object.entries(sourceSchema.schema).map(([table, tableData]) => ({
 		label: table,
 		detail: tableData.label,
 	}))
@@ -127,7 +116,7 @@ const stale = computed(() => {
 <template>
 	<div class="flex flex-1 overflow-hidden">
 		<div class="relative flex h-full flex-1 flex-col gap-3 overflow-hidden px-4 pb-4 pt-3">
-			<QueryHeader>
+			<QueryHeader v-if="!isMobile">
 				<DataSourceSelector
 					v-model="data_source"
 					:placeholder="__('Select a data source')"
@@ -146,6 +135,7 @@ const stale = computed(() => {
 					:key="completions.tables.length"
 					v-model="sql"
 					language="sql"
+					:read-only="workbook.readOnly"
 					:schema="completions.schema"
 					:tables="completions.tables"
 				/>
@@ -169,12 +159,17 @@ const stale = computed(() => {
 
 		<!-- Right Sidebar -->
 		<div
-			class="relative flex h-full w-[19rem] flex-shrink-0 flex-col overflow-y-auto bg-surface-base"
+			class="relative flex h-full w-[19rem] flex-shrink-0 flex-col overflow-y-auto bg-surface-base max-sm:hidden"
 		>
 			<QueryInfo />
 
 			<!-- Schema Explorer -->
-			<SchemaExplorer :schema="dataSourceSchema" @insert-text="insertTextIntoEditor" />
+			<SchemaExplorer
+				:schema="sourceSchema.schema"
+				:loading="sourceSchema.loading"
+				:failed="sourceSchema.failed"
+				@insert-text="insertTextIntoEditor"
+			/>
 		</div>
 	</div>
 </template>

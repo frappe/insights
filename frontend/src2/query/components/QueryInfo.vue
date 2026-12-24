@@ -5,12 +5,10 @@ import { getDataSourceList } from '../../data_source/data_source'
 import { confirmDialog } from '../../helpers/confirm_dialog'
 import useSettings from '../../settings/settings'
 import { __ } from '../../translation'
-import useUserStore from '../../users/users'
 import { Query } from '../query'
 
 const query = inject('query') as Query
 const settings = useSettings()
-const users = useUserStore()
 
 const sources = getDataSourceList()
 const sourceTitle = (name: string) => sources.value.find((s) => s.name === name)?.title || name
@@ -42,7 +40,7 @@ const details = computed(() => {
 		rows.push({
 			icon: User,
 			label: __('Owner'),
-			value: users.getName(query.doc.owner) || query.doc.owner,
+			value: query.doc.owner_name || query.doc.owner,
 		})
 	return rows
 })

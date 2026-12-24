@@ -61,6 +61,29 @@ describe('what narrows a card', () => {
 		})
 	})
 
+	// @feature dashboard.filter-datetime dashboard.filter-default
+	it('seeds a Datetime filter with a span in hours or a range to the minute', () => {
+		const filter = (filter_name: string, rest: any) =>
+			({
+				type: 'filter',
+				filter_name,
+				filter_type: 'Datetime',
+				links: {},
+				...rest,
+			}) as unknown as WorkbookDashboardItem
+		const range = ['2026-11-12 14:00', '2026-11-12 16:30']
+
+		expect(
+			defaultFilterStates([
+				filter('recent', { default_operator: 'within', default_value: 'last 1 hour' }),
+				filter('incident', { default_operator: 'between', default_value: range }),
+			]),
+		).toEqual({
+			recent: { operator: 'within', value: 'last 1 hour' },
+			incident: { operator: 'between', value: range },
+		})
+	})
+
 	// @feature dashboard.card-filter
 	it('is one card at a time', () => {
 		const dashboard = newDashboard()
@@ -81,6 +104,32 @@ describe('what narrows a card', () => {
 		dashboard.resetCardFilters('chart-1')
 
 		expect(dashboard.cardFiltersOn('chart-1')).toEqual([])
+		expect(dashboard.cardIsFiltered('chart-1')).toBe(false)
+	})
+
+	// @feature charts.reset-filters dashboard.filter-default
+	it('takes a grid filter back to the default the owner set, and counts the default as no filter', () => {
+		const dashboard = newDashboard()
+		dashboard.doc.items = [
+			{
+				type: 'filter',
+				filter_name: 'region',
+				filter_type: 'String',
+				links: { 'chart-1': 'region' },
+				default_operator: '=',
+				default_value: 'north',
+				layout: { i: 'filter-region', x: 0, y: 0, w: 4, h: 2 },
+			} as unknown as WorkbookDashboardItem,
+		]
+		dashboard.filterStates = { region: { operator: '=', value: 'north' } }
+		expect(dashboard.cardIsFiltered('chart-1')).toBe(false)
+
+		dashboard.updateFilterState('region', '=', 'south')
+		expect(dashboard.cardIsFiltered('chart-1')).toBe(true)
+
+		dashboard.resetCardFilters('chart-1')
+
+		expect(dashboard.filterStates).toEqual({ region: { operator: '=', value: 'north' } })
 		expect(dashboard.cardIsFiltered('chart-1')).toBe(false)
 	})
 })

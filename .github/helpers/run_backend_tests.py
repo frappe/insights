@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
+import sys
+import tempfile
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -38,7 +41,37 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Print the included and excluded test modules without running tests",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of parallel test workers",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=0,
+        help="Number of retries for failed tests",
+    )
+    parser.add_argument(
+        "--timings-path",
+        help="Path to JSON file with historical test module timings",
+    )
+    parser.add_argument(
+        "--write-timings",
+        help="Path to write measured test module timings JSON",
+    )
+    args = parser.parse_args()
+    if args.workers <= 1:
+        parallel_only = {
+            "--retries": args.retries,
+            "--timings-path": args.timings_path,
+            "--write-timings": args.write_timings,
+        }
+        given = [flag for flag, value in parallel_only.items() if value]
+        if given:
+            parser.error(f"{', '.join(given)}: only valid with --workers above 1")
+    return args
 
 
 def dedupe(items: list[str]) -> list[str]:
@@ -103,6 +136,49 @@ def build_coverage_omit_patterns(base_patterns: list[str], legacy_globs: list[st
     return dedupe(STANDARD_EXCLUSIONS + base_patterns + legacy_patterns)
 
 
+def run_tests_parallel(
+    site: str,
+    app: str,
+    modules: list[str],
+    workers: int,
+    retries: int,
+    timings_path: str | None,
+    write_timings: str | None,
+) -> None:
+    sites_dir = Path.cwd() / "sites"
+
+    with tempfile.TemporaryDirectory(prefix="insights-tests-") as tmp:
+        tmp_dir = Path(tmp)
+        mod_file = tmp_dir / "modules.txt"
+        mod_file.write_text("\n".join(modules) + "\n", encoding="utf-8")
+
+        cmd = [
+            sys.executable,
+            "-m",
+            "frappe.utils.bench_helper",
+            "frappe",
+            "--site",
+            site,
+            "run-tests",
+            "--app",
+            app,
+            "--module-list-path",
+            str(mod_file),
+            "--workers",
+            str(workers),
+        ]
+        if retries > 0:
+            cmd.extend(["--retries", str(retries)])
+        if timings_path:
+            cmd.extend(["--timings-path", timings_path])
+        if write_timings:
+            cmd.extend(["--write-timings", write_timings])
+
+        result = subprocess.run(cmd, cwd=sites_dir)
+        if result.returncode != 0:
+            raise SystemExit(result.returncode)
+
+
 def run_tests(site: str, app: str, modules: list[str], coverage_file: Path, omit_patterns: list[str]) -> None:
     import frappe
     from frappe.commands.testing import main as run_tests_main
@@ -160,11 +236,23 @@ def main() -> None:
     if not modules:
         raise SystemExit("No backend test modules remain after applying the legacy v2 exclusions")
 
-    omit_patterns = build_coverage_omit_patterns(
-        load_base_omit_patterns(COVERAGE_CONFIG_FILE),
-        legacy_globs,
-    )
-    run_tests(args.site, args.app, modules, Path(args.coverage_file), omit_patterns)
+    if args.workers > 1:
+        # No coverage here: Codecov gets it from the version-16 leg, which runs one worker.
+        run_tests_parallel(
+            args.site,
+            args.app,
+            modules,
+            workers=args.workers,
+            retries=args.retries,
+            timings_path=args.timings_path,
+            write_timings=args.write_timings,
+        )
+    else:
+        omit_patterns = build_coverage_omit_patterns(
+            load_base_omit_patterns(COVERAGE_CONFIG_FILE),
+            legacy_globs,
+        )
+        run_tests(args.site, args.app, modules, Path(args.coverage_file), omit_patterns)
 
 
 if __name__ == "__main__":

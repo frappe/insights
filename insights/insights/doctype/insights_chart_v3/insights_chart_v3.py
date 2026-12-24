@@ -4,19 +4,27 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_to_date, get_datetime, getdate
+from frappe.utils import get_datetime, getdate
 
 from insights import standard, user_permissions
-from insights.desk import claims_on, refuse_delete_while_claimed
+from insights.cache_utils import get_or_set_cache, make_digest
+from insights.desk import can_show_in_desk, claims_on, refuse_delete_while_claimed, show_in_desk
 from insights.insights.doctype.insights_chart_v3.chart_drill import check_rows
+from insights.insights.doctype.insights_chart_v3.chart_grain import GRAINS, derived_grain, span_seconds
 from insights.insights.doctype.insights_chart_v3.chart_query import (
+    AUTO_AXIS_POINTS,
+    TIMED_AXIS_POINTS,
+    adjacent_bucket,
+    auto_axis,
+    bounded_grain,
     column_granularity,
     comparison_sources,
     comparison_timespans,
     config_errors,
+    dashboard_period,
     derive_operations,
-    grain_step,
     normalize_chart_config,
+    number_readings,
     period_column,
     period_grain,
     reads_newest_first,
@@ -26,7 +34,7 @@ from insights.insights.doctype.insights_chart_v3.record_link import record_links
 from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import route_card_filters
 from insights.insights.doctype.insights_query_v3.insights_query_v3 import import_query
 from insights.insights.query_builders.sql_functions import reading_day, resolve_timespan
-from insights.permission_user import runs_as
+from insights.permission_user import permission_user_for, runs_as
 from insights.permissions import can_export, can_read_rows
 from insights.utils import deep_convert_dict_to_dict, refuse_delete_while_linked
 
@@ -36,6 +44,9 @@ QUERY = "Insights Query v3"
 # card's own page size would stop short of the number it is plotted under. This is
 # the bound instead: more periods than any period a card is read over.
 SPARKLINE_MAX_POINTS = 1000
+
+# how long the grain an `auto` axis takes from its rows' span is kept
+AUTO_GRAIN_EXPIRY = 24 * 60 * 60
 
 
 class InsightsChartv3(Document):
@@ -77,6 +88,7 @@ class InsightsChartv3(Document):
         d.read_only = not can_write(self)
         d.can_share = can_share(self)
         d.can_move_run_as_owner = may_move_run_as_owner(self)
+        d.can_show_in_desk = can_show_in_desk(self)
         return d
 
     def validate(self):
@@ -115,6 +127,43 @@ class InsightsChartv3(Document):
 
         standard.export_member(self)
         capture_visibility_widened(self)
+        self.keep_reading_cells()
+
+    def keep_reading_cells(self):
+        """Keep one cell per reading on every dashboard that shows this Number chart.
+
+        A dashboard cell shows one reading, and the cells are made when the chart
+        is added, so `follow_readings` applies this save's change of readings.
+        An import or a sync writes the dashboards itself. A dashboard shows only
+        charts of its own workbook (`check_dashboard_chart_access`), and whoever
+        may save this chart may edit that workbook, so its dashboards save
+        without a second check.
+        """
+        from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import follow_readings
+
+        before = self.get_doc_before_save()
+        if (
+            not before
+            or self.chart_type != "Number"
+            or any(frappe.flags.get(flag) for flag in standard.SYSTEM_WRITE_FLAGS)
+        ):
+            return
+        was = number_readings(frappe.parse_json(before.config)) if before.chart_type == "Number" else []
+        now = number_readings(frappe.parse_json(self.config))
+        if was == now:
+            return
+
+        for name in frappe.get_all(
+            "Insights Dashboard Chart v3",
+            filters={"chart": self.name, "parenttype": "Insights Dashboard v3"},
+            pluck="parent",
+            distinct=True,
+        ):
+            dashboard = frappe.get_doc("Insights Dashboard v3", name)
+            items = frappe.parse_json(dashboard.items) or []
+            if follow_readings(items, self.name, was, now):
+                dashboard.items = frappe.as_json(items)
+                dashboard.save(ignore_permissions=True)
 
     def before_rename(self, old_name, new_name, merge=False):
         standard.guard_member(self)
@@ -124,7 +173,7 @@ class InsightsChartv3(Document):
 
     def on_trash(self):
         standard.guard_member(self)
-        if not self.flags.force_delete:
+        if not (self.flags.force_delete or standard.deleted_with_workbook(self)):
             refuse_delete_while_claimed(self.title or self.name, claims_on(self.doctype, {"name": self.name}))
             refuse_delete_while_linked(self, taken=("Insights Dashboard v3",))
         self.remove_from_dashboards()
@@ -186,8 +235,8 @@ class InsightsChartv3(Document):
     ):
         """Fetch this chart's rows under the permissions declared on this document.
 
-        The chart is re-read from its row, so the request cannot change whose
-        permissions apply or which query runs. A page holds the `limit` the
+        It uses this document as given: a View loads it from the stored row,
+        with the Period a dashboard lent it. A page holds the `limit` the
         author saved. Only a caller that `can_read_rows` allows gets a later
         page. Anyone else gets the first page.
 
@@ -206,39 +255,37 @@ class InsightsChartv3(Document):
         which cards need a second fetch, and so that a filter cannot reach one
         execution and miss the other.
         """
-        chart = frappe.get_doc(self.doctype, self.name)
-        if not can_read_rows(chart):
+        if not can_read_rows(self):
             page = 1
             order_by = None
-        page_size = frappe.parse_json(chart.config or "{}").get("limit") or 100
+        page_size = self.rows_to_read(frappe.parse_json(self.config or "{}").get("limit") or 100)
         # every span in this fetch resolves against this day. A drill sends it
         # back, so the drill cuts rows for the same day
         read_on = str(getdate(reading_day()))
         adhoc_filters = route_card_filters(self.name, card_filters, adhoc_filters)
 
-        query = chart.get_query(chart.get_operations(order_by))
-        with runs_as(chart):
+        query = self.get_query(self.get_operations(order_by))
+        with runs_as(self):
+            # The SQL names tables, joins and columns the reader may not see, and
+            # `insights.api.view` serves this to a Guest.
             result = query.execute(
                 force=force,
                 page=page,
                 page_size=page_size,
                 adhoc_filters=adhoc_filters,
+                include_sql=False,
             )
             # read before the sparkline runs, because each build clears what the
             # last one recorded. Only the session user's scope is sent. A Run as
             # owner chart is narrowed by the owner's user permissions, and those
             # name documents this reader may not see
             scope = user_permissions.scope(frappe.session.user)
-            sparkline = chart.get_sparkline_data(force=force, adhoc_filters=adhoc_filters)
-        # The SQL names tables, joins and columns the reader may not see, and
-        # `insights.api.view` serves this to a Guest.
-        result.pop("sql", None)
-
-        result["rows"] = chart.periods_oldest_last(result["rows"])
+            sparkline = self.get_sparkline_data(force=force, adhoc_filters=adhoc_filters)
+        result["rows"] = self.periods_oldest_last(result["rows"])
 
         # the client formats and links by these, and a reading surface is the
         # only place it can learn them
-        operations = chart.get_operations()
+        operations = self.get_operations()
         result["granularity"] = column_granularity(operations)
         if links := record_links(operations, result["columns"]):
             result["record_links"] = links
@@ -249,10 +296,103 @@ class InsightsChartv3(Document):
 
         if sparkline:
             result["sparkline"] = sparkline
-        if rows := chart.comparison_rows(result["rows"]):
+        if rows := self.comparison_rows(result["rows"]):
             result["comparison_rows"] = rows
         result["read_on"] = read_on
         return result
+
+    def take_dashboard_period(self, adhoc_filters: dict | None) -> dict | None:
+        """Read the dashboard's span as this card's Period when it states none,
+        and return the routed filters left to apply.
+
+        Every reader of the config follows (derivation, the comparison rows,
+        the sparkline, a drill), so this runs once, where routed filters meet
+        the chart. See `dashboard_period`.
+        """
+        config = frappe.parse_json(self.config or "{}")
+        window, adhoc_filters = dashboard_period(self.chart_type, self.query, config, adhoc_filters)
+        if window:
+            self.config = frappe.as_json({**config, "window": window})
+            self.flags.dashboard_period = window
+        return adhoc_filters
+
+    def take_auto_grain(
+        self, adhoc_filters: dict | None, force: bool = False, drawn: str | None = None
+    ) -> None:
+        """Group an `auto` date axis by the grain that fits the stretch the reader asked for.
+
+        It is the stretch the chart's filters bound on the axis column
+        (`bounded_grain`): a dashboard Period of one month reads daily and a year
+        reads weekly, whatever rows fall inside, and no query runs to find it.
+        A window written in minutes or hours reads finer, by the minute up to
+        three hours.
+        When the filters leave an end open, the span of the rows the chart is
+        about to group stands in for it. Like `take_dashboard_period`, the grain
+        is written into the config where routed filters meet the chart, so
+        derivation, the response's `granularity`, an export and a drill all read
+        one grain.
+
+        `drawn` is the grain a card was drawn at, which a drill sends back. The
+        span can move after the card is drawn, as rows arrive or a relative
+        filter rolls over to the next day, and a clicked bucket stands for the
+        stretch the card counted, so the drill keeps that grain instead.
+        """
+        config = frappe.parse_json(self.config or "{}")
+        dimension = auto_axis(self.chart_type, config)
+        grains = GRAINS.get((dimension or {}).get("data_type")) or {}
+        if not grains or self.setup_errors(config):
+            return
+
+        if drawn in grains:
+            dimension["granularity"] = drawn
+        else:
+            column = {"name": dimension["column_name"], "type": dimension["data_type"]}
+            dimension["granularity"] = self.auto_grain(config, column, grains, adhoc_filters, force)
+
+        self.config = frappe.as_json(config)
+
+    def rows_to_read(self, limit: int) -> int:
+        """The rows one fetch reads: the chart's `limit`, or every point of an
+        `auto` axis cut at `TIMED_AXIS_POINTS` (`bounded_grain`), where the 100
+        a chart defaults to would cut off the end of the window. Only a window
+        written in minutes or hours gets there, so a Limit set on any other
+        chart holds."""
+        if self.flags.timed_axis:
+            return max(limit, TIMED_AXIS_POINTS)
+        return limit
+
+    def auto_grain(self, config: dict, column: dict, grains: dict, adhoc_filters, force: bool) -> str:
+        query_operations = frappe.parse_json(frappe.db.get_value(QUERY, self.query, "operations") or "[]")
+        grain, timed = bounded_grain(self.query, query_operations, config, adhoc_filters, column, grains)
+        if grain:
+            self.flags.timed_axis = timed
+            return grain
+
+        # the rows' span moves only as rows arrive, and a grain a day old still
+        # fits them. A relative filter resolves against the reading day and an
+        # edit of the source query changes its operations, both of which the
+        # key holds, and a Refresh reads the rows again
+        user = permission_user_for(self)
+        key = make_digest(
+            "auto_grain",
+            self.name,
+            self.query,
+            query_operations,
+            config,
+            adhoc_filters,
+            reading_day(),
+            user,
+            frappe.get_roles(user),
+        )
+
+        def from_rows():
+            operations = self.get_operations()
+            index = next(i for i, op in enumerate(operations) if op["type"] in ("summarize", "pivot_wider"))
+            with runs_as(self):
+                seconds = span_seconds(self, operations[:index], column, adhoc_filters, force=force)
+            return derived_grain(grains, seconds, AUTO_AXIS_POINTS)
+
+        return get_or_set_cache(key, from_rows, force=force, expiry=AUTO_GRAIN_EXPIRY)
 
     def count_rows(
         self,
@@ -339,8 +479,7 @@ class InsightsChartv3(Document):
             if not grain or not last:
                 return {"previous": None}
             starts = {get_datetime(row[column]): index for index, row in enumerate(rows) if row.get(column)}
-            back = {unit: -count for unit, count in grain_step(grain).items()}
-            return {"previous": starts.get(add_to_date(get_datetime(last), **back))}
+            return {"previous": starts.get(adjacent_bucket(grain, last, -1))}
 
         starts = {getdate(row[column]): index for index, row in enumerate(rows) if row.get(column)}
 
@@ -361,6 +500,7 @@ class InsightsChartv3(Document):
             force=force,
             page_size=SPARKLINE_MAX_POINTS,
             adhoc_filters=adhoc_filters,
+            include_sql=False,
         )
         return {"columns": result["columns"], "rows": result["rows"]}
 
@@ -419,6 +559,22 @@ class InsightsChartv3(Document):
         query.flags.execution_reference = self.query
         return query
 
+    def setup_errors(self, config: dict | None = None) -> list[str]:
+        """What the chart still needs before it can run: a slot `config_errors`
+        names, or a source query with no operations yet.
+
+        The builder saves a new query after the chart beside it asks for rows, so
+        an empty query is a step on the way to a chart, not a broken one.
+        """
+        if config is None:
+            config = frappe.parse_json(self.config or "{}")
+        if errors := config_errors(self.chart_type, self.query, config):
+            return errors
+        query = frappe.db.get_value("Insights Query v3", self.query, ["name", "operations"], as_dict=True)
+        if query and not frappe.parse_json(query.operations or "[]"):
+            return [_("Query is empty")]
+        return []
+
     def get_operations(self, order_by: list | None = None):
         """The operations that produce the chart's rows.
 
@@ -433,7 +589,7 @@ class InsightsChartv3(Document):
         config = frappe.parse_json(self.config or "{}")
         if order_by is not None:
             config["order_by"] = reader_order(order_by)
-        errors = config_errors(self.chart_type, self.query, config)
+        errors = self.setup_errors(config)
         if errors:
             frappe.throw(
                 _("Chart {0} is not configured: {1}. Open it in Insights to configure it.").format(
@@ -450,6 +606,10 @@ class InsightsChartv3(Document):
         from insights.permissions import published_reach
 
         return published_reach(self)
+
+    @frappe.whitelist(methods=["POST"])
+    def show_in_desk(self) -> dict:
+        return show_in_desk(self)
 
     @frappe.whitelist()
     def export(self):
@@ -492,8 +652,12 @@ class InsightsChartv3(Document):
         """
         from insights.permissions import PRIVATE
 
-        new_chart = frappe.copy_doc(self)
-        new_chart.title = f"{self.title} (Copy)"
+        # `self` is built from the request body (`insights.api.run_doc_method`),
+        # so the copy is made from the stored row. `no_copy` drops `kept_for_desk`
+        stored = frappe.get_doc(self.doctype, self.name)
+        new_chart = frappe.copy_doc(stored, ignore_no_copy=False)
+        new_chart.title = f"{stored.title} (Copy)"
+        new_chart.old_name = None
         new_chart.visibility = PRIVATE
         new_chart.set("visible_to_roles", [])
         new_chart.insert()

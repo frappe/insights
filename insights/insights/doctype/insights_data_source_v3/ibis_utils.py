@@ -1,11 +1,14 @@
 import ast
 import html
+import re
 import sys
 import time
 import traceback
+import zlib
 from contextlib import contextmanager
 from datetime import date, datetime
 from functools import cached_property
+from typing import TYPE_CHECKING
 
 import frappe
 import ibis
@@ -15,23 +18,42 @@ import sqlglot as sg
 import sqlparse
 from frappe.utils.data import flt
 from frappe.utils.safe_exec import SERVER_SCRIPT_FILE_PREFIX, safe_eval, safe_exec
+from ibis.backends.sql import SQLBackend
 from ibis.common.annotations import SignatureValidationError
 from ibis.common.exceptions import IbisTypeError
 from ibis.expr.datatypes import DataType
-from ibis.expr.operations.relations import DatabaseTable, Field
+from ibis.expr.operations.relations import DatabaseTable, Field, InMemoryTable, Project
 from ibis.expr.types import Expr
 from ibis.expr.types import Table as IbisQuery
 
 import insights
 from insights import not_permitted, user_permissions
 from insights.cache_utils import make_digest
+from insights.cancellation import (
+    cancel_requested,
+    cancellable_live_query,
+    current_request_id,
+    raise_cancelled,
+    was_cancelled,
+)
+from insights.compat import ServiceUnavailableError
 from insights.exceptions import (
     ExpressionSyntaxError,
+    QueryCancelled,
     QueryRefused,
     QueryTimeout,
     UnknownColumn,
 )
-from insights.insights.doctype.insights_data_source_v3.data_warehouse import is_warehouse
+from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import (
+    QueryTimeLimitExceeded,
+    time_limit,
+)
+from insights.insights.doctype.insights_data_source_v3.data_warehouse import (
+    get_data_store_time_limit,
+    is_warehouse,
+    take_data_store_slot,
+    yield_data_store_slot,
+)
 from insights.insights.doctype.insights_table_v3.insights_table_v3 import (
     InsightsTablev3,
     held_back_key,
@@ -41,22 +63,31 @@ from insights.insights.query_builders.sql_functions import (
     day_bounds,
     handle_timespan,
     is_calendar,
+    minute_bounds,
     resolve_timespan,
     typed_instant,
     within_days,
+    within_minutes,
 )
 from insights.insights.query_utils import (
+    alias_qualified_tables,
     check_source_workbook,
+    count_sql_statements,
     extract_sql_table_refs,
+    fold_identifiers,
     get_direct_dependencies,
     real_table_refs,
     runs_stored_procedure,
+    strip_sql_comments,
+    table_reference,
+    unbound_reads,
 )
 from insights.permission_user import get_permission_user, script_session
-from insights.utils import create_execution_log
+from insights.resources import single_flight
+from insights.utils import create_execution_log, log_failed_execution
 from insights.utils import deep_convert_dict_to_dict as _dict
 
-from .ibis.functions import _apply_granularity
+from .ibis.functions import _apply_granularity, _one_per_row
 from .ibis.utils import (
     assert_expression_has_no_io,
     called_names,
@@ -67,6 +98,9 @@ from .ibis.utils import (
     table_names,
 )
 from .sandbox import NotDefined, expression_globals, script_globals
+
+if TYPE_CHECKING:
+    from .insights_data_source_v3 import InsightsDataSourcev3
 
 try:
     from frappe.concurrency_limiter import concurrent_limit
@@ -84,6 +118,10 @@ SQL_COLUMN_RELATION = "_insights_sql_column"
 
 # the alias a native SQL query is nested under before ibis sees it
 NATIVE_SQL_RELATION = "_insights_native_sql"
+
+# how long a native query's checked text and its bound text are kept for the
+# next build of the same SQL, as long as a query's results are kept by default
+NATIVE_SQL_CACHE_EXPIRY = 3600
 
 # The aggregations whose group values add up to the value of the whole. Only
 # these let a set of groups be read as parts of one total: two groups' averages
@@ -106,6 +144,23 @@ def is_carried_currency_column(name: str) -> bool:
 # a carried currency is the only kind of hidden column today
 def is_hidden_column(name: str) -> bool:
     return is_carried_currency_column(name)
+
+
+def linked_currency_codes(doctype: str, fieldname: str) -> dict[str, str]:
+    """Each document's currency code, by name.
+
+    Read without a permission check, as desk prints any Currency field whose
+    options name a link: a reader of a company's amounts need not read Company.
+    Only a field that links to Currency is read, so a code is all this reveals.
+    """
+    if not frappe.db.exists("DocType", doctype):
+        return {}
+    field = frappe.get_meta(doctype).get_field(fieldname)
+    if not field or field.fieldtype != "Link" or field.options != "Currency":
+        return {}
+    return dict(
+        frappe.get_all(doctype, fields=["name", fieldname], filters={fieldname: ["is", "set"]}, as_list=True)
+    )
 
 
 def get_carried_currency_columns(measures) -> dict[str, str]:
@@ -180,6 +235,14 @@ PIVOT_TAILS = "insights_pivot_tails"
 # `full` is the client's word for what ibis calls an outer join
 JOIN_TYPES = {"inner": "inner", "left": "left", "right": "right", "full": "outer"}
 
+# sqlglot underlines the token it stopped at with terminal codes
+TERMINAL_CODES = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def sqlglot_message(error: Exception) -> str:
+    return TERMINAL_CODES.sub("", str(error))
+
+
 # frappe's exceptions, and so every one Insights derives from them. Each carries
 # a message for the reader. Any other error is a Python or ibis one
 FRAPPE_ERRORS = tuple(
@@ -193,6 +256,23 @@ class CircularQueryReferenceError(frappe.ValidationError):
     """Raised when a circular query reference is detected during query building."""
 
     pass
+
+
+BARE_MINUTE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+
+def parse_bare_minute(value):
+    """The minute a `YYYY-MM-DD HH:MM` value names, or None for anything else.
+
+    A Datetime filter writes a time to the minute, and like a bare date it names
+    the whole of it, so `<= 16:30` keeps the row stamped 16:30:30.
+    """
+    if not isinstance(value, str) or not BARE_MINUTE.match(value):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None  # nosemgrep - a value that does not parse names no minute
 
 
 def parse_bare_date(value):
@@ -293,9 +373,17 @@ class IbisQueryBuilder:
                 operation = _dict(operation)
                 try:
                     self.query = self.perform_operation(operation)
-                except (CircularQueryReferenceError, not_permitted.NotPermitted):
+                except (
+                    CircularQueryReferenceError,
+                    not_permitted.NotPermitted,
+                    ServiceUnavailableError,
+                    QueryTimeout,
+                    QueryCancelled,
+                ):
                     # Not Permitted is a normal answer, not a broken operation. The
-                    # card names what it needs
+                    # card names what it needs. Neither is a busy data store, which
+                    # the client retries, nor a query stopped at the time limit or
+                    # by its reader
                     raise
                 except Exception as e:
                     self.throw_in_operation(e, idx, operation)
@@ -327,6 +415,9 @@ class IbisQueryBuilder:
             cause = nested
         elif not frappe.has_permission("Insights Query v3", "write", self.doc):
             cause = type(error).__name__
+        elif isinstance(error, QueryRefused):
+            # a sentence the engine wrote for the author, which its class adds nothing to
+            cause = html.escape(str(error), quote=False)
         elif isinstance(error, FRAPPE_ERRORS):
             # a bare `raise frappe.PermissionError` leaves its message in the flags
             text = str(error) or frappe.flags.error_message
@@ -738,6 +829,9 @@ class IbisQueryBuilder:
             first, last = parse_bare_date(start), parse_bare_date(end)
             if first and last:
                 return within_days(left, first, last)
+            first, last = parse_bare_minute(start), parse_bare_minute(end)
+            if first and last and is_calendar(left):
+                return within_minutes(left, first, last)
 
             if isinstance(start, str) and isinstance(end, str):
                 contains_time = ":" in start or ":" in end
@@ -750,6 +844,9 @@ class IbisQueryBuilder:
         day = parse_bare_date(filter_value) if right_column is None else None
         if day and filter_operator in DAY_OPERATORS and is_calendar(left):
             return DAY_OPERATORS[filter_operator](*day_bounds(left, day, day))
+        minute = parse_bare_minute(filter_value) if right_column is None else None
+        if minute and filter_operator in DAY_OPERATORS and is_calendar(left):
+            return DAY_OPERATORS[filter_operator](*minute_bounds(left, minute, minute))
 
         right_value = right_column if right_column is not None else typed_value(left, filter_value)
         return operator_fn(left, right_value)
@@ -891,7 +988,7 @@ class IbisQueryBuilder:
             parsed = sg.parse(statement, dialect=dialect)
         except Exception as e:
             frappe.throw(
-                frappe._("Failed to parse the SQL column expression: {0}").format(e),
+                frappe._("Failed to parse the SQL column expression: {0}").format(sqlglot_message(e)),
                 QueryRefused,
             )
 
@@ -909,6 +1006,13 @@ class IbisQueryBuilder:
                 frappe._("A SQL column expression cannot read another table"),
                 QueryRefused,
             )
+        if reads := unbound_reads(select):
+            frappe.throw(
+                frappe._("A SQL column expression cannot read data through {0}").format(
+                    frappe.utils.escape_html(", ".join(reads))
+                ),
+                QueryRefused,
+            )
         return select
 
     def apply_summary(self, summarize_args):
@@ -923,9 +1027,9 @@ class IbisQueryBuilder:
 
     def translate_carried_currencies(self, measures):
         carried = {}
-        for name, column_name in get_carried_currency_columns(measures).items():
+        for name, source in get_carried_currency_columns(measures).items():
             # a missing column must not fail the query; it carries null and the amount prints bare
-            col = self.get_column(column_name, throw=False)
+            col = self.get_currency_codes(source)
             if col is None:
                 carried[name] = ibis.null().cast("string")
                 continue
@@ -933,6 +1037,21 @@ class IbisQueryBuilder:
             one_currency = (col.min() == col.max()) & ~col.isnull().any()
             carried[name] = ibis.ifelse(one_currency, col.min(), ibis.null()).cast("string")
         return carried
+
+    def get_currency_codes(self, source: str):
+        """The currency code of each row. `source` is a column of codes, or a
+        Currency field's options in frappe's form, `Company:company:default_currency`:
+        the `default_currency` of the Company the row's `company` names.
+        """
+        if source.count(":") != 2:
+            return self.get_column(source, throw=False)
+
+        doctype, link_column, fieldname = source.split(":")
+        link = self.get_column(link_column, throw=False)
+        codes = linked_currency_codes(doctype, fieldname)
+        if link is None or not codes:
+            return None
+        return link.cast("string").substitute(codes, else_=ibis.null().cast("string"))
 
     def aggregate_by_window(self, summarize_args):
         """One aggregate per span, unioned, each named by the date it starts on.
@@ -1078,7 +1197,15 @@ class IbisQueryBuilder:
             **{label: pivot_name(ranked[name]) for label, name in zip(labels, names_from, strict=True)}
         )
 
-        top = ranked.execute()
+        if is_warehouse(ranked.get_backend()):
+            # a request that waited on another's run gave its slot back
+            take_data_store_slot()
+            with time_limit(
+                ranked.get_backend(), get_data_store_time_limit(), cancel_requested(current_request_id())
+            ):
+                top = ranked.execute()
+        else:
+            top = ranked.execute()
         has_tail = len(top) > max_names
         # sorted by the value, not its name, so numbers and dates keep their order
         top = top.head(max_names).sort_values(names_from, na_position="last")
@@ -1095,52 +1222,107 @@ class IbisQueryBuilder:
         db = ds._get_ibis_backend() if self.use_live_connection else insights.warehouse.db
         source_dialect = ds.get_sqlglot_dialect()
 
-        calls_procedure = runs_stored_procedure(raw_sql)
-        raw_sql = sqlparse.format(sql=raw_sql, strip_comments=True)
-        raw_sql = self._validate_native_sql(
-            raw_sql, use_live_connection=self.use_live_connection, dialect=source_dialect
+        # the checks and the spelling of the tables depend only on the SQL and the
+        # data source, so the next build of the same SQL reuses them. Not on
+        # PostgreSQL, where the table a name reads depends on the tables listed
+        checked_key = (
+            None
+            if ds.database_type == "PostgreSQL"
+            else "insights:native_sql:checked:"
+            + make_digest(
+                insights.__version__,
+                ds.name,
+                ds.database_type,
+                source_dialect,
+                self.use_live_connection,
+                raw_sql,
+            )
         )
+        checked = checked_key and frappe.cache.get_value(checked_key)
+        if checked:
+            calls_procedure, raw_sql, tables = checked
+        else:
+            calls_procedure = runs_stored_procedure(raw_sql)
+            raw_sql = strip_sql_comments(raw_sql)
+            raw_sql = self._validate_native_sql(
+                raw_sql, use_live_connection=self.use_live_connection, data_source=ds, dialect=source_dialect
+            )
+            tables = self._get_sql_table_names(raw_sql, data_source=ds, dialect=source_dialect)
+            if checked_key:
+                frappe.cache.set_value(
+                    checked_key, (calls_procedure, raw_sql, tables), expires_in_sec=NATIVE_SQL_CACHE_EXPIRY
+                )
 
         # the data store reads DuckDB, so from the transpile on, that is the dialect
         # this query is written in
         target_dialect = source_dialect if self.use_live_connection else "duckdb"
 
         # raw SQL names its own tables, so each one is replaced with a binding
-        # that applies the reader's permissions. This covers every SQL query
+        # that applies the reader's permissions, unless the binding reads what
+        # the table name already reads (`_binding_is_the_table`). This covers every SQL query
         # except a stored procedure call, which names no table and is trusted
         # code (`trusted_code_of`). `_validate_native_sql` refuses the other
         # shapes a binding cannot be built for, instead of running them unbound
-        tables = self._get_sql_table_names(raw_sql, dialect=source_dialect)
         bindings = self._get_sql_table_bindings(
             db,
             data_source,
             tables,
             use_live_connection=self.use_live_connection,
         )
+        binding_sql = {reference: ibis.to_sql(table_expr) for reference, table_expr in bindings.items()}
+
+        supports_stored_procedure = ds.database_type in ["PostgreSQL", "MSSQL", "MariaDB"]
+        runs_procedure = (
+            supports_stored_procedure and ds.enable_stored_procedure_execution and calls_procedure
+        )
+
+        # The bindings are built for every reader on every build: they hold the
+        # reader's permissions, down to the rows a share or a User Permission
+        # allows. What follows them, the rewrite and the schema the database
+        # reports for it, depends only on the SQL, the bindings' text and the
+        # schemas of the tables they read. So the next build that binds the same
+        # way, for this reader or any other, reuses it. A binding that changes
+        # changes the key, so a permission is never read from the cache. Only a
+        # build that passed `refuse_held_back_in_sql` and the schema probe is kept.
+        # A binding that reads an in-memory table, such as the names a User
+        # Permission allows on the Data Store, is named anew on each build, so
+        # its key would never be found again.
+        bound_key = None
+        if (
+            not runs_procedure
+            and raw_sql.lower().startswith(("select", "with"))
+            and not any(binding.op().find(InMemoryTable) for binding in bindings.values())
+        ):
+            bound_key = "insights:native_sql:bound:" + make_digest(
+                insights.__version__,
+                ds.name,
+                target_dialect,
+                self.use_live_connection,
+                raw_sql,
+                *(f"{ref}\n{binding_sql[ref]}\n{bindings[ref].schema()!r}" for ref in sorted(bindings)),
+                # what `refuse_held_back_in_sql` reads besides the bindings, so a
+                # hit is a build that refused nothing with the same inputs
+                sorted(not_permitted.held_back_columns()),
+            )
+            if bound := frappe.cache.get_value(bound_key):
+                sql, schema = bound
+                return db.sql(zlib.decompress(sql).decode(), schema=schema)
+
         if raw_sql.lower().startswith(("select", "with")):
             parsed = sg.parse_one(raw_sql, dialect=source_dialect)
             self.refuse_held_back_in_sql(parsed, bindings)
-            # a binding reaches the database as SQL text, so the execution cannot
-            # tell which of its columns are read. Work that out here instead
-            named = {column.name.lower() for column in parsed.find_all(sg.exp.Column)}
-            reads_all = any(
-                isinstance(projection, sg.exp.Star) or isinstance(projection.this, sg.exp.Star)
-                for select in parsed.find_all(sg.exp.Select)
-                for projection in select.expressions
-            )
-            for table_expr in bindings.values():
-                read = [c for c in table_expr.columns if reads_all or c.lower() in named]
-                if read:
-                    user_permissions.record_blanked_reads(table_expr.select(*read))
-        replace_map = {table_name: ibis.to_sql(table_expr) for table_name, table_expr in bindings.items()}
+        replace_map = {
+            reference: binding_sql[reference]
+            for reference, table_expr in bindings.items()
+            if not self._binding_is_the_table(reference, tables[reference], table_expr)
+        }
 
         if not self.use_live_connection:
             raw_sql = self._transpile_sql_to_duckdb(raw_sql, source_dialect)
 
         raw_sql = self._replace_sql_tables(raw_sql, replace_map, dialect=target_dialect)
 
-        supports_stored_procedure = ds.database_type in ["PostgreSQL", "MSSQL", "MariaDB"]
-        if supports_stored_procedure and ds.enable_stored_procedure_execution and calls_procedure:
+        if runs_procedure:
             current_date = date.today().strftime("%Y-%m-%d")  # Format: 'YYYY-MM-DD'
             raw_sql = raw_sql.replace("@Today", f"'{current_date}'")
 
@@ -1154,7 +1336,14 @@ class IbisQueryBuilder:
             results = ibis.memtable(df)
 
         elif raw_sql.strip().lower().startswith(("select", "with")):
-            results = db.sql(self._hide_ctes_from_ibis(raw_sql, dialect=target_dialect))
+            sql = self._hide_ctes_from_ibis(raw_sql, dialect=target_dialect)
+            results = db.sql(sql)
+            if bound_key:
+                frappe.cache.set_value(
+                    bound_key,
+                    (zlib.compress(sql.encode()), results.schema()),
+                    expires_in_sec=NATIVE_SQL_CACHE_EXPIRY,
+                )
 
         else:
             frappe.throw(
@@ -1166,9 +1355,14 @@ class IbisQueryBuilder:
         return results
 
     def _validate_native_sql(
-        self, raw_sql: str, use_live_connection: bool, dialect: sg.Dialect | None = None
+        self,
+        raw_sql: str,
+        use_live_connection: bool,
+        data_source: "InsightsDataSourcev3",
+        dialect: sg.Dialect | None = None,
     ) -> str:
-        """Refuse a SQL query that the rest of `apply_sql` cannot run correctly.
+        """Refuse a SQL query that the rest of `apply_sql` cannot run correctly, and
+        return it with its table names spelled as the database resolves them.
 
         All the refusals are here together, because a refusal raised from
         inside a rewrite looks like a bug in the rewrite.
@@ -1178,8 +1372,7 @@ class IbisQueryBuilder:
         # one statement, on every path: ibis cannot run two — `db.sql` on a pair
         # fails while it reads the schema — and both rewrites below read the first
         # statement only, so a second one would be dropped rather than refused
-        statements = [stmt for stmt in sqlparse.parse(raw_sql) if stmt.tokens and stmt.value.strip()]
-        if len(statements) > 1:
+        if count_sql_statements(raw_sql) > 1:
             frappe.throw(
                 frappe._("Multiple SQL statements are not supported for native queries"),
                 QueryRefused,
@@ -1194,13 +1387,48 @@ class IbisQueryBuilder:
                     title=frappe._("Unsupported SQL Query"),
                 )
 
+        # a stored procedure names no table, and its text is not SQL sqlglot reads
+        if not runs_stored_procedure(raw_sql):
+            raw_sql = alias_qualified_tables(fold_identifiers(raw_sql, dialect), dialect)
+
         # every table a SQL query names is replaced with a permission-filtered
-        # select, looked up by bare name. A qualified reference would then get
-        # the same-named table in the default schema, a different table. So it
-        # is refused.
-        if any(ref.db or ref.catalog for ref in extract_sql_table_refs(raw_sql, dialect=dialect)):
+        # select of the table the data source lists. A schema it does not read
+        # has no such table
+        for ref in extract_sql_table_refs(raw_sql, dialect=dialect):
+            # `sales.orders` names schema `sales` and a table literally named
+            # "sales.orders" alike, in a binding and in the listed tables
+            if data_source.database_type == "PostgreSQL" and "." in ref.name:
+                frappe.throw(
+                    frappe._("Table names with a dot are not supported for native queries: {0}").format(
+                        ref.name
+                    ),
+                    QueryRefused,
+                    title=frappe._("Unsupported SQL Query"),
+                )
+            if ref.catalog or not data_source.sql_table_name(ref.name, ref.db):
+                frappe.throw(
+                    frappe._("{0} is not in a schema this data source reads").format(ref.reference),
+                    QueryRefused,
+                    title=frappe._("Unsupported SQL Query"),
+                )
+
+        if runs_stored_procedure(raw_sql):
+            return raw_sql
+
+        try:
+            parsed = sg.parse_one(raw_sql, dialect=dialect)
+        except Exception as e:
             frappe.throw(
-                frappe._("Schema-qualified table names are not supported for native queries yet"),
+                frappe._("Failed to parse the SQL query: {0}").format(sqlglot_message(e)),
+                QueryRefused,
+                title=frappe._("Invalid SQL Query"),
+            )
+
+        if reads := unbound_reads(parsed):
+            frappe.throw(
+                frappe._("A native query can read only named tables, not {0}").format(
+                    frappe.utils.escape_html(", ".join(reads))
+                ),
                 QueryRefused,
                 title=frappe._("Unsupported SQL Query"),
             )
@@ -1215,7 +1443,9 @@ class IbisQueryBuilder:
             transpiled_sql = sg.transpile(raw_sql, read=source_dialect, write="duckdb")
         except Exception as e:
             frappe.throw(
-                frappe._("Failed to translate SQL query for Data Store execution: {0}").format(e),
+                frappe._("Failed to translate SQL query for Data Store execution: {0}").format(
+                    sqlglot_message(e)
+                ),
                 QueryRefused,
                 title=frappe._("Unsupported SQL Query"),
             )
@@ -1229,15 +1459,20 @@ class IbisQueryBuilder:
 
         return transpiled_sql[0]
 
-    def _get_sql_table_names(self, raw_sql: str, dialect: sg.Dialect | None) -> set[str]:
-        # bare names: `_validate_native_sql` has already refused a qualified one
-        return {table_ref.name for table_ref in extract_sql_table_refs(raw_sql, dialect=dialect)}
+    def _get_sql_table_names(
+        self, raw_sql: str, data_source: "InsightsDataSourcev3", dialect: sg.Dialect | None
+    ) -> dict[str, str]:
+        """Each table reference in `raw_sql`, mapped to the table it reads."""
+        return {
+            ref.reference: data_source.sql_table_name(ref.name, ref.db)
+            for ref in extract_sql_table_refs(raw_sql, dialect=dialect)
+        }
 
     def _get_sql_table_bindings(
         self,
         db,
         data_source: str,
-        tables: set[str],
+        tables: dict[str, str],
         use_live_connection: bool,
     ) -> dict[str, IbisQuery]:
         """The permission-filtered relation that replaces each table the SQL names.
@@ -1252,7 +1487,7 @@ class IbisQueryBuilder:
         """
         bindings = {}
 
-        for table_name in tables:
+        for reference, table_name in tables.items():
             table_expr = InsightsTablev3.get_ibis_table(
                 data_source,
                 table_name,
@@ -1260,9 +1495,36 @@ class IbisQueryBuilder:
                 import_if_not_exists=self.import_if_not_exists,
             )
             db._register_in_memory_tables(table_expr)
-            bindings[table_name] = table_expr
+            bindings[reference] = table_expr
 
         return bindings
+
+    def _binding_is_the_table(self, reference: str, table_name: str, binding: IbisQuery) -> bool:
+        """Whether `binding` reads what the table name reads, so the reference can
+        stay as written.
+
+        Only on a live connection, where the binding reads the very table the
+        name does; a Data Store binding reads a table of another name. A binding
+        with a `WHERE` narrows the rows, so it is always kept, and so is one that
+        leaves out any column. The SQL is not read to tell whether it can reach a
+        left-out column: the database resolves a name in ways a reading of the
+        SQL does not (MariaDB reads U+017F, the long s, as `s`), and a whole row can be
+        read without naming a column (PostgreSQL's `row_to_json(t)`).
+        """
+        if not self.use_live_connection or reference != table_name:
+            return False
+
+        op = binding.op()
+        if isinstance(op, DatabaseTable):
+            return op.name == table_name
+
+        return (
+            isinstance(op, Project)
+            and isinstance(op.parent, DatabaseTable)
+            and op.parent.name == table_name
+            and all(isinstance(v, Field) and v.rel == op.parent and v.name == k for k, v in op.values.items())
+            and set(op.parent.schema.names) == set(op.values)
+        )
 
     def refuse_held_back_in_sql(
         self, parsed: sg.exp.Expression, relations: dict[str, IbisQuery], dropped_by_writer=frozenset()
@@ -1280,9 +1542,9 @@ class IbisQueryBuilder:
         the SQL defines itself, as an alias or a CTE column, belongs to no table.
         """
         by_reference = {
-            table.alias_or_name: relations[table.name]
+            table.alias_or_name: relations[table_reference(table)]
             for table in parsed.find_all(sg.exp.Table)
-            if table.name in relations
+            if table_reference(table) in relations
         }
         defined = {alias.alias.lower() for alias in parsed.find_all(sg.exp.Alias)}
 
@@ -1328,7 +1590,7 @@ class IbisQueryBuilder:
         # collect first: the replacements have their own table references, and
         # re-reading them would replace a table inside its own binding
         for table_exp in real_table_refs(parsed):
-            table_sql = replace_map.get(table_exp.name)
+            table_sql = replace_map.get(table_reference(table_exp))
             if table_sql is None:
                 continue
 
@@ -1337,6 +1599,10 @@ class IbisQueryBuilder:
             alias = table_exp.args.get("alias") or sg.exp.TableAlias(this=table_exp.this.copy())
             subquery = sg.parse_one(table_sql, dialect=dialect).subquery()
             subquery.set("alias", alias)
+            # in `(a JOIN b)` sqlglot hangs the joins on `a`; they go with its binding
+            for key in ("joins", "laterals", "pivots"):
+                if table_exp.args.get(key):
+                    subquery.set(key, table_exp.args[key])
             table_exp.replace(subquery)
 
         return parsed.sql(dialect=dialect)
@@ -1400,9 +1666,7 @@ class IbisQueryBuilder:
 
     def translate_measure(self, measure):
         if measure.column_name == "count" and measure.aggregation == "count":
-            first_column = self.query.columns[0]
-            first_column = self.query[first_column]
-            return first_column.count().name(measure.measure_name)
+            return _one_per_row(self.query).count().name(measure.measure_name)
 
         if "expression" in measure:
             column = self.evaluate_expression(measure.expression.expression, name=measure.measure_name)
@@ -1572,59 +1836,141 @@ def execute_ibis_query(
         # TODO: throw better error message
         raise
 
-    # the columns the query reads are known only now. Record them before
-    # returning a cached answer, which read the same columns
-    user_permissions.record_blanked_reads(query)
-
     backend = query.get_backend()
-    if cache:
-        backend_id = backend.db_identity if backend else None
-        cache_key = make_digest(sql, backend_id)
-
-        if has_cached_results(cache_key) and not force:
-            return get_cached_results(cache_key), -1
-
-    time_taken = -1
     use_data_store = is_warehouse(backend)
+    if not cache:
+        return _run_query(query, sql, backend, use_data_store, reference_name, "Off")
+
+    backend_id = backend.db_identity if backend else None
+    cache_key = make_digest(sql, backend_id)
+
+    # A reload, a second tab or another reader of the same dashboard asks the
+    # same question while it runs. They wait for that run's answer instead of
+    # running it again, and hold no data store slot while they wait. They wait
+    # no longer than a run may take, which is the data store's limit for a live
+    # query too. Only the request that ran it has a time taken.
+    ran = {}
+
+    def run():
+        ran["time_taken"] = -1
+        result, ran["time_taken"] = _run_query(
+            query, sql, backend, use_data_store, reference_name, "Forced" if force else "Miss"
+        )
+        return result
+
+    def stop_if_cancelled():
+        if was_cancelled():
+            raise_cancelled()
 
     try:
-        if use_data_store:
-            start = time.monotonic()
-            result = query.execute()
-            time_taken = flt(time.monotonic() - start, 3)
-        else:
-            result, time_taken = _execute_live_query(query)
-    except Exception as e:
-        if "max_statement_time" in str(e):
-            frappe.log_error(
-                title="Query execution time exceeded the limit.",
-                message=f"Query: {sql}",
-            )
-            from insights.insights.doctype.insights_settings.insights_settings import (
-                get_max_execution_time,
-            )
+        result = single_flight(
+            # v3 holds the DataFrame itself, which v2's JSON reader cannot read
+            f"insights:query_results:v3:{cache_key}",
+            run,
+            ttl=cache_expiry,
+            wait=get_data_store_time_limit(),
+            force=force,
+            on_wait=yield_data_store_slot,
+            check=stop_if_cancelled,
+            shared_errors=(QueryTimeout,),
+        )
+    except QueryTimeout as e:
+        if "time_taken" in ran:
+            raise
+        # the run this request waited on timed out, and its message is not in
+        # this request's messages yet
+        # nosemgrep - the message is the run's own, translated where it was thrown
+        frappe.throw(str(e), QueryTimeout, title=frappe._("Query Timeout"))
+    return result, ran.get("time_taken", -1)
 
-            max_time = get_max_execution_time()
-            frappe.throw(
-                title="Query Timeout",
-                msg=f"Query execution time exceeded the limit of {max_time} seconds. Please try again with a smaller timespan or a more specific filter.",
-                exc=QueryTimeout,
-            )
-        raise e
+
+def _run_query(query: IbisQuery, sql: str, backend, use_data_store: bool, reference_name, cache_outcome: str):
+    time_taken = -1
+
+    with (
+        log_failed_execution(sql, reference_name, use_data_store, cache_outcome),
+        compiled_once(backend, query, sql),
+    ):
+        try:
+            if use_data_store:
+                # a request that waited on another's run gave its slot back
+                take_data_store_slot()
+                start = time.monotonic()
+                with time_limit(backend, get_data_store_time_limit(), cancel_requested(current_request_id())):
+                    result = query.execute()
+                time_taken = flt(time.monotonic() - start, 3)
+            else:
+                result, time_taken = _execute_live_query(query)
+        except QueryCancelled:
+            raise
+        except Exception as e:
+            if was_cancelled():
+                raise_cancelled(e)
+            if "max_statement_time" in str(e) or isinstance(e, QueryTimeLimitExceeded):
+                frappe.log_error(
+                    title="Query execution time exceeded the limit.",
+                    message=f"Query: {sql}",
+                )
+                from insights.insights.doctype.insights_settings.insights_settings import (
+                    get_max_execution_time,
+                )
+
+                max_time = getattr(e, "seconds", None) or get_max_execution_time()
+                frappe.throw(
+                    title="Query Timeout",
+                    msg=f"Query execution time exceeded the limit of {max_time} seconds. Please try again with a smaller timespan or a more specific filter.",
+                    exc=QueryTimeout,
+                )
+            raise e
 
     create_execution_log(
         sql,
         time_taken,
         query_name=reference_name,
         data_store=use_data_store,
+        cache=cache_outcome,
     )
 
     if isinstance(result, pd.DataFrame):
         result = result.replace({pd.NaT: None, np.nan: None})
-        if cache:
-            cache_results(cache_key, result, cache_expiry)
 
     return result, time_taken
+
+
+@contextmanager
+def compiled_once(backend, query: IbisQuery, sql: str):
+    """Let `backend` run `sql` where its `execute` would compile `query` again.
+
+    On a deep pipeline one compile costs as much as the run itself. The
+    backend's own `execute` still runs, so the result is converted as ibis
+    converts it for that backend.
+
+    `sql` is `ibis.to_sql`'s, which is what `SQLBackend.compile` produces. A
+    backend that compiles its own way (BigQuery adds its session dataset)
+    compiles again.
+    """
+    if type(backend).compile is not SQLBackend.compile:
+        yield
+        return
+
+    previous = vars(backend).get("compile")
+    backend_compile = backend.compile
+
+    def compile_once(expr, /, *, limit=None, params=None, **kwargs):
+        if limit == "default":
+            limit = ibis.options.sql.default_limit
+        if expr.op() is query.op() and limit is None and not params:
+            return sql
+        return backend_compile(expr, limit=limit, params=params, **kwargs)
+
+    backend.compile = compile_once
+    try:
+        yield
+    finally:
+        if previous:
+            backend.compile = previous
+        else:
+            del backend.compile
 
 
 # reject immediately instead of waiting for a slot: a blocked request holds on to a
@@ -1633,7 +1979,8 @@ def execute_ibis_query(
 @concurrent_limit(wait_timeout=0)
 def _execute_live_query(query: IbisQuery):
     start = time.monotonic()
-    result = query.execute()
+    with cancellable_live_query(query.get_backend()):
+        result = query.execute()
     return result, flt(time.monotonic() - start, 3)
 
 
@@ -1698,10 +2045,6 @@ def get_cached_results(cache_key) -> pd.DataFrame:
     # a result with no rows still has columns, and records alone cannot hold them
     df = pd.DataFrame(payload["rows"], columns=payload["columns"])
     return df.replace({pd.NaT: None, np.nan: None})
-
-
-def has_cached_results(cache_key):
-    return frappe.cache().get_value(_results_cache_key(cache_key)) is not None
 
 
 def exec_with_return(
@@ -1833,7 +2176,8 @@ def publish_script_logs():
             user=frappe.session.user,
             message={
                 "user": frappe.session.user,
-                "logs": frappe.debug_log,
+                # a list, not the `frappe.debug_log` proxy, which serializes as one string
+                "logs": list(frappe.local.debug_log),
             },
         )
     except Exception:

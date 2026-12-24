@@ -31,9 +31,29 @@ WEBHOOK_PAYLOAD_VERSION = 1
 # ceiling on its body. `count` still reports the real total.
 ALERT_MAX_ROWS = 100
 
+# A line holding only this marker ends one message of the rendered text and
+# starts the next. A webhook sends the first as the post and the rest as its
+# thread. An HTML comment, so a channel or receiver without threads shows nothing.
+THREAD_MARKER = re.compile(r"^[ \t]*<!--\s*thread\s*-->[ \t]*$", re.MULTILINE)
+
+# The template reads a message query as `queries.<alias>`.
+ALIAS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
 
 class SendRefused(frappe.PermissionError):
     """The user an alert runs as may not send it. A scheduled run then disables the alert."""
+
+
+class CronUnreadable(frappe.ValidationError):
+    """The alert's cron is not one the scheduler can read. A scheduled run then disables the alert."""
+
+
+CRON_OF_FREQUENCY = {
+    "Monthly": "0 0 1 * *",
+    "Weekly": "0 0 * * 0",
+    "Daily": "0 0 * * *",
+    "Hourly": "0 * * * *",
+}
 
 
 class InsightsAlert(Document):
@@ -45,6 +65,8 @@ class InsightsAlert(Document):
     if TYPE_CHECKING:
         from frappe.types import DF
 
+        from insights.insights.doctype.insights_alert_query.insights_alert_query import InsightsAlertQuery
+
         channel: DF.Literal["Email", "Telegram", "Webhook"]
         condition: DF.Code
         cron_format: DF.Data | None
@@ -54,6 +76,7 @@ class InsightsAlert(Document):
         last_execution: DF.Datetime | None
         message: DF.MarkdownEditor | None
         permission_user: DF.Link | None
+        queries: DF.Table[InsightsAlertQuery]
         query: DF.Link
         recipients: DF.SmallText | None
         telegram_chat_id: DF.Data | None
@@ -62,13 +85,24 @@ class InsightsAlert(Document):
         webhook_url: DF.Data | None
     # end: auto-generated types
 
+    def as_dict(self, *args, **kwargs):
+        d = super().as_dict(*args, **kwargs)
+        d.permission_user_name = self.permission_user and frappe.utils.get_fullname(self.permission_user)
+        return d
+
     def validate(self):
         self.check_trusted_code()
+        # the form hides the field off Cron, so a cron left behind would run unseen
+        if self.frequency != "Cron":
+            self.cron_format = None
         if self.disabled:
             return
 
+        self.cron()
+
         if self.query:
             self.has_query_permission()
+            self.check_message_queries()
 
         if self.channel == "Email":
             self.get_recipients()
@@ -110,8 +144,6 @@ class InsightsAlert(Document):
     def validate_webhook(self):
         if not self.webhook_url:
             frappe.throw(_("Webhook URL is required for a webhook alert"))
-        if not self.webhook_token:
-            frappe.throw(_("Webhook token is required for a webhook alert"))
         # Only what the URL says, not where it resolves. Resolving here would
         # put a name lookup inside the save transaction and still prove nothing
         # about send time. "Send test" is the button that answers that.
@@ -128,6 +160,63 @@ class InsightsAlert(Document):
         if not can_read_referenced_query(self.query):
             frappe.throw(_("You do not have permission to access this query"), frappe.PermissionError)
 
+    def check_message_queries(self, sending=False):
+        """Each message query is checked as the alert's own query is, and must be
+        in the alert's workbook, which `may_run_as` checks the sender against.
+
+        A sender must also be allowed to download its rows, which the send posts.
+        """
+        from insights.permissions import can_export, can_read_referenced_query
+
+        workbook = workbook_of(self)
+        aliases = set()
+        for row in self.queries:
+            if not ALIAS.fullmatch(row.alias or ""):
+                frappe.throw(
+                    _(
+                        "{0} cannot name a message query. Use letters, digits and underscores, and do not start with a digit."
+                    ).format(escape_html(row.alias or ""))
+                )
+            # `queries.items` would read the dict's method, not the query
+            if hasattr(frappe._dict, row.alias):
+                frappe.throw(_("{0} cannot name a message query. Choose another name.").format(row.alias))
+            if row.alias in aliases:
+                frappe.throw(_("Two message queries are named {0}").format(row.alias))
+            aliases.add(row.alias)
+            if not row.query:
+                frappe.throw(_("Select a query for the message query {0}").format(row.alias))
+
+            query = frappe.get_doc("Insights Query v3", row.query)
+            if query.workbook != workbook:
+                frappe.throw(
+                    _("The message query {0} is not in this alert's workbook").format(
+                        escape_html(query.title)
+                    )
+                )
+            if not can_read_referenced_query(query.name):
+                frappe.throw(
+                    _("You do not have permission to access the message query {0}").format(
+                        escape_html(query.title)
+                    ),
+                    frappe.PermissionError,
+                )
+            if sending and not can_export(query):
+                frappe.throw(
+                    _(
+                        "You may not download the rows of the message query {0}, so you may not send them."
+                    ).format(escape_html(query.title)),
+                    SendRefused,
+                )
+
+    def check_sender_may_download(self):
+        """A send mails the query's rows, so whoever sends it by hand must be
+        allowed to download them. The scheduler's session is Administrator, so a
+        scheduled run is not checked here, and alerts already running keep running."""
+        from insights.permissions import can_export
+
+        if not can_export(frappe.get_doc("Insights Query v3", self.query)):
+            frappe.throw(_("You may not download this query's rows, so you may not send them."), SendRefused)
+
     @frappe.whitelist(methods=["POST"])
     def send_alert(self, force: bool = False):
         # Sending mails the author's recipients, so read access is not enough,
@@ -138,31 +227,40 @@ class InsightsAlert(Document):
         runs_as = get_permission_user()
         if not may_run_as(self.doctype, self, runs_as):
             if not frappe.db.get_value("User", runs_as, "enabled"):
-                frappe.throw(_("{0}, who this alert runs as, is disabled.").format(runs_as), SendRefused)
+                frappe.throw(
+                    _("{0}, who this alert runs as, is disabled.").format(frappe.utils.get_fullname(runs_as)),
+                    SendRefused,
+                )
             workbook = workbook_of(self)
             frappe.throw(
                 _("{0}, who this alert runs as, may not edit the workbook {1}.").format(
-                    runs_as, frappe.db.get_value("Insights Workbook", workbook, "title") or workbook
+                    frappe.utils.get_fullname(runs_as),
+                    frappe.db.get_value("Insights Workbook", workbook, "title") or workbook,
                 ),
                 SendRefused,
             )
         self.has_query_permission()
+        self.check_sender_may_download()
+        self.check_message_queries(sending=True)
 
-        results = self.evaluate_condition()
-        if not results and not force:
+        result = self.run_query(force)
+        if not result.condition_met and not force:
+            # Ran, so not due again until the next window. Otherwise every
+            # four-minute tick runs the query again.
+            self.db_set("last_execution", now_datetime(), update_modified=False)
             return
 
-        # Built once: the context runs the query, and a webhook alert sends the
-        # rendered message and the rows behind it.
-        context = self.get_message_context()
-        message = self.evaluate_message(context)
+        # Built once: a webhook alert sends the rendered message and the rows behind it.
+        context = self.get_message_context(result, self.run_message_queries())
+        parts = self.render_message(context)
+        message = self.format_message(parts)
 
         if self.channel == "Email":
             self.send_email_alert(message)
         if self.channel == "Telegram":
             self.send_telegram_alert(message)
         if self.channel == "Webhook":
-            self.send_webhook_alert(message, context)
+            self.send_webhook_alert(message, context, parts)
 
         self.db_set("last_execution", now_datetime(), update_modified=False)
 
@@ -170,14 +268,22 @@ class InsightsAlert(Document):
         tg = TelegramAlert(self.telegram_chat_id)
         tg.send(message)
 
-    def send_webhook_alert(self, message, context):
-        """POST the alert to the configured endpoint. The token travels in an
-        Authorization header rather than the URI, which would put it in the
-        receiver's access logs."""
+    def send_webhook_alert(self, message, context, parts=None):
+        """POST the alert to the configured endpoint. The token, when there is
+        one, travels in an Authorization header rather than the URI, which would
+        put it in the receiver's access logs. Without a token no header is sent:
+        Frappe reads any bearer token as OAuth, so a receiver that authenticates
+        by its secret URL, like Raven's incoming webhook, would answer 401.
+
+        A message split by thread markers posts its first part as `content` and
+        the rest as `thread`, and the receiver must confirm the thread."""
+        thread = parts[1:] if parts else []
         payload = {
             "version": WEBHOOK_PAYLOAD_VERSION,
             "event": "insights_alert",
             "message": message,
+            # the same text under the key Raven's incoming webhook reads
+            "content": message,
             "context": {
                 "alert": context["alert"]["title"],
                 "query": context["query"]["title"],
@@ -187,11 +293,13 @@ class InsightsAlert(Document):
                 "triggered_at": get_datetime_str(now_datetime()),
             },
         }
+        if thread:
+            payload["content"] = parts[0]
+            payload["thread"] = thread
 
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.get_password('webhook_token')}",
-        }
+        headers = {"Content-Type": "application/json"}
+        if self.webhook_token:
+            headers["Authorization"] = f"Bearer {self.get_password('webhook_token')}"
 
         try:
             # frappe.as_json, not requests' json=: query rows hold datetimes
@@ -203,9 +311,11 @@ class InsightsAlert(Document):
             )
             response.raise_for_status()
         except requests.HTTPError as e:
-            frappe.throw(
-                _("The webhook at {0} returned {1}").format(self.webhook_url, e.response.status_code)
-            )
+            refusal = _("The webhook at {0} returned {1}").format(self.webhook_url, e.response.status_code)
+            if thread:
+                # A receiver refuses a thread it cannot post, such as one too long, and says why.
+                refusal += ": " + escape_html(e.response.text[:500])
+            frappe.throw(refusal)
         except requests.RequestException as e:
             # No log_error here: `send_alerts` logs, and the interactive caller
             # reads the message. An OutboundRequestRefused already says what it
@@ -213,6 +323,9 @@ class InsightsAlert(Document):
             frappe.throw(
                 _("Could not deliver the alert to {0} ({1})").format(self.webhook_url, type(e).__name__)
             )
+
+        if thread:
+            check_thread_posted(response, len(thread))
 
     def get_author_email(self):
         """The reply-to address, or None. A mail without a reply-to is better than no mail."""
@@ -248,10 +361,17 @@ class InsightsAlert(Document):
             return doc.evaluate_alert_expression(self.condition)
 
     def evaluate_message(self, context):
+        return self.format_message(self.render_message(context))
+
+    def render_message(self, context) -> list[str]:
+        """The rendered message, split at its thread markers."""
         rows_pattern = r"{{\s*rows\s*}}"
         message_md = re.sub(rows_pattern, "{{ datatable }}", self.message)
+        return split_thread(render_template_restricted(message_md, context))
 
-        message_md = render_template_restricted(message_md, context)
+    def format_message(self, parts):
+        """One message for the channel, without the thread markers."""
+        message_md = "\n\n".join(parts)
         # A webhook consumer wants the text, not the styled email body.
         if self.channel in ("Telegram", "Webhook"):
             return message_md
@@ -269,24 +389,54 @@ class InsightsAlert(Document):
             ),
         )
 
-    def get_message_context(self):
-        # Read fresh, like the condition that fired. A cached page and a cached
-        # count expire at different times, so they may not match it or each other.
+    def run_query(self, force: bool = False):
+        """Whether the condition is met, the count, and the rows when the alert
+        sends: when the condition is met, or `force`. Read fresh: a cached page
+        and a cached count expire at different times, so they may not match the
+        condition or each other."""
+        self.check_trusted_code()
         doc = frappe.get_doc("Insights Query v3", self.query)
         with db_connections():
-            rows = doc.execute(page_size=ALERT_MAX_ROWS, force=True)["rows"]
-            count = doc.count_rows(force=True)
+            result = doc.execute_for_alert(self.condition, ALERT_MAX_ROWS, rows_when_unmet=force)
+        result.query_title = doc.title
+        return result
+
+    def run_message_queries(self):
+        """What the template reads as `queries.<alias>`: each message query's
+        rows and how many, from one statement each.
+
+        A message query must fit in `ALERT_MAX_ROWS`. Past it the send fails:
+        a message that counts or sums a cut list would post a wrong number.
+        """
+        queries = {}
+        with db_connections():
+            for row in self.queries:
+                doc = frappe.get_doc("Insights Query v3", row.query)
+                rows = doc.execute_rows_for_alert(ALERT_MAX_ROWS + 1)
+                if len(rows) > ALERT_MAX_ROWS:
+                    frappe.throw(
+                        _("The message query {0} returns more than {1} rows. Summarize it to fewer.").format(
+                            escape_html(doc.title), ALERT_MAX_ROWS
+                        )
+                    )
+                queries[row.alias] = {"title": doc.title, "rows": rows, "count": len(rows)}
+        return queries
+
+    def get_message_context(self, result=None, queries=None):
+        result = result or self.run_query(force=True)
+        queries = self.run_message_queries() if queries is None else queries
+        rows, count = result.rows, result.count
 
         datatable = pd.DataFrame(rows).to_html(index=False)
         if count > len(rows):
             datatable += "<p>{}</p>".format(_("The first {0} of {1} rows").format(len(rows), count))
         datatable = f"<div class='datatable-container'>{datatable}</div>"
-        return deep_convert_dict_to_dict(
+        context = deep_convert_dict_to_dict(
             {
                 "rows": rows,
                 "count": count,
                 "query": {
-                    "title": doc.title,
+                    "title": result.query_title,
                 },
                 "alert": {
                     "title": self.title,
@@ -294,6 +444,13 @@ class InsightsAlert(Document):
                 "datatable": datatable,
             }
         )
+        # Plain dicts, not `frappe._dict`: a name with no query must fail the
+        # send, not print None into the message.
+        context["queries"] = {
+            alias: {**query, "rows": deep_convert_dict_to_dict(query["rows"])}
+            for alias, query in queries.items()
+        }
+        return context
 
     def get_recipients(self):
         """The addresses this alert mails.
@@ -314,31 +471,66 @@ class InsightsAlert(Document):
 
     @property
     def next_execution(self):
-        return get_datetime_str(self.get_next_execution())
+        try:
+            return get_datetime_str(self.get_next_execution())
+        except CronUnreadable:
+            return None  # nosemgrep - read whenever the document is, so the form still opens to fix the cron
+
+    def cron(self):
+        if self.frequency != "Cron":
+            return CRON_OF_FREQUENCY[self.frequency]
+        if not croniter.is_valid(self.cron_format or ""):
+            frappe.throw(
+                _(
+                    "{0} is not a cron the scheduler can read. Write five fields: minute, hour, day, month, weekday."
+                ).format(self.cron_format),
+                CronUnreadable,
+            )
+        return self.cron_format
 
     def get_next_execution(self):
-        CRON_MAP = {
-            "Monthly": "0 0 1 * *",
-            "Weekly": "0 0 * * 0",
-            "Daily": "0 0 * * *",
-            "Hourly": "0 * * * *",
-        }
-        if not self.cron_format:
-            self.cron_format = CRON_MAP[self.frequency]
-
         start_time = get_datetime(self.last_execution or datetime(2000, 1, 1))
-        return croniter(self.cron_format, start_time).get_next(datetime)
+        return croniter(self.cron(), start_time).get_next(datetime)
 
     def is_event_due(self):
-        if not self.last_execution:
-            return True
-
+        # read first, so an alert that never ran stops on an unreadable cron too
         next_execution = self.get_next_execution()
-        return next_execution <= now_datetime()
+        return not self.last_execution or next_execution <= now_datetime()
 
     @frappe.whitelist(methods=["POST"])
     def test_alert(self):
         self.send_alert(force=True)
+
+
+def split_thread(text: str) -> list[str]:
+    """The text before the first thread marker, then the text after each.
+
+    Without a marker the text is left as it is. With one, each part is trimmed,
+    and an empty part is dropped, as a receiver would drop an empty message.
+    """
+    if not THREAD_MARKER.search(text):
+        return [text]
+    return [part.strip() for part in THREAD_MARKER.split(text) if part.strip()] or [""]
+
+
+def check_thread_posted(response, sent: int):
+    """Refuse a send whose receiver did not say it posted the whole thread.
+
+    A receiver that does not read `thread`, such as a Raven without threads,
+    posts the first message, drops the rest, and answers as it always does.
+    Raven answers `{"message_id", "thread_messages"}` when it posts a thread.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    posted = body.get("thread_messages") if isinstance(body, dict) else None
+    if posted != sent:
+        frappe.throw(
+            _(
+                "The webhook did not confirm the thread: it was sent {0} thread messages and confirmed {1}."
+            ).format(sent, posted if isinstance(posted, int) else 0)
+        )
 
 
 def send_alerts():
@@ -357,12 +549,17 @@ def run_alert(alert):
     try:
         alert_doc = frappe.get_cached_doc("Insights Alert", alert.name)
         if alert_doc.is_event_due():
+            # Committed before the query runs. A job killed for running too
+            # long skips every handler below, and the alert would stay due,
+            # running the same long query on every tick.
+            alert_doc.db_set("last_execution", now_datetime(), update_modified=False)
+            frappe.db.commit()  # nosemgrep
             # the scheduler runs as Administrator, so without this the alert
             # would read every row of every table it names
             with permission_user(alert.permission_user):
                 alert_doc.send_alert()
         frappe.db.commit()
-    except SendRefused as refusal:
+    except (SendRefused, CronUnreadable) as refusal:
         frappe.db.rollback()
         stop(alert.name, str(refusal))
     except Exception:

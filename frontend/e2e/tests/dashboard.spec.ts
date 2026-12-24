@@ -18,6 +18,15 @@ const items = (page: Page): Locator => page.getByTestId('dashboard-cell')
 const charts = (page: Page): Locator => page.locator('[_echarts_instance_]')
 
 /**
+ * The charts whose value axis reaches the 1,778 delivered orders, which shows as
+ * a tick from 1.2K to 1.8K. A dashboard item leaves the axis a few pixels, so
+ * echarts hides the ticks that overlap, and which one stays depends on the
+ * font's metrics. Any of them proves the chart counts every order.
+ */
+const deliveredScale = (page: Page): Locator =>
+	charts(page).filter({ has: page.getByText(/^1\.\dK$/) })
+
+/**
  * The panel a Popover opens. reka portals it to the body and marks only the
  * wrapper, so nothing inside it is reachable from the trigger.
  */
@@ -50,11 +59,11 @@ test.describe('dashboard', () => {
 
 		await expect(charts(page)).toHaveCount(2)
 		// Both charts count the 2,000 demo orders by status, and 1,778 of them are
-		// delivered, so each value axis runs to a 1,800 tick. A category label is
+		// delivered, so each value axis runs to a thousands tick. A category label is
 		// not safe to assert on here, because echarts drops the ones that would
 		// overlap at a dashboard item's width. The first execution runs a query,
 		// so it takes longer than the default assertion timeout allows.
-		await expect(charts(page).getByText('1,800')).toHaveCount(2, { timeout: 30_000 })
+		await expect(deliveredScale(page)).toHaveCount(2, { timeout: 30_000 })
 	})
 
 	// @feature dashboard.create-add-chart dashboard.chart-selector
@@ -79,7 +88,10 @@ test.describe('dashboard', () => {
 		await expect(page.getByRole('link', { name: 'Dashboard 1' })).toBeVisible()
 
 		await page.getByRole('button', { name: 'Edit', exact: true }).click()
-		await page.getByRole('button', { name: 'Chart', exact: true }).click()
+		// An empty dashboard offers Chart twice: in the toolbar, and under its
+		// "Add a chart" empty state, which comes second.
+		await expect(page.getByText('Add a chart', { exact: true })).toBeVisible()
+		await page.getByRole('button', { name: 'Chart', exact: true }).last().click()
 
 		// The selector searches the workbook's charts by title, and keeps only the
 		// ones that match.
@@ -99,8 +111,8 @@ test.describe('dashboard', () => {
 		await expect(items(page).filter({ hasText: chart.title })).toHaveCount(1)
 		await expect(items(page).filter({ hasText: second.title })).toHaveCount(1)
 		// Both charts count the 2,000 demo orders by status, and 1,778 of them are
-		// delivered, so each value axis runs to a 1,800 tick.
-		await expect(charts(page).getByText('1,800')).toHaveCount(2, { timeout: 30_000 })
+		// delivered, so each value axis runs to a thousands tick.
+		await expect(deliveredScale(page)).toHaveCount(2, { timeout: 30_000 })
 	})
 
 	/**
@@ -116,7 +128,7 @@ test.describe('dashboard', () => {
 	}) => {
 		const { workbook, dashboard, chart } = workbookWithDashboard
 		await page.goto(`${INSIGHTS_PATH}/workbook/${workbook.name}/dashboard/${dashboard.name}`)
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 
 		await page.getByRole('button', { name: 'Edit', exact: true }).click()
 		await page.getByRole('button', { name: 'Filter', exact: true }).click()
@@ -163,8 +175,8 @@ test.describe('dashboard', () => {
 		await page.goto(`${INSIGHTS_PATH}/workbook/${workbook.name}/dashboard/${dashboard.name}`)
 
 		// Before the filter the chart counts every order by status, so its value
-		// axis runs to the 1,778 delivered orders and tops out at a 1,800 tick.
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		// axis runs to the 1,778 delivered orders and shows a thousands tick.
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 
 		// A filter that names its column opens on the values that column holds, under
 		// the default `is`. A value list commits when the panel closes, and the
@@ -177,7 +189,7 @@ test.describe('dashboard', () => {
 		// The chart now counts canceled orders alone, so `canceled` is the only
 		// category left and the value axis no longer reaches the delivered scale.
 		await expect(charts(page).getByText('canceled')).toBeVisible()
-		await expect(charts(page).getByText('1,800')).toHaveCount(0)
+		await expect(deliveredScale(page)).toHaveCount(0)
 		// The filter states what it applied, on the control itself.
 		await expect(page.getByRole('button', { name: 'Status is canceled' })).toBeVisible()
 
@@ -187,7 +199,7 @@ test.describe('dashboard', () => {
 
 		await expect(trigger).toBeVisible()
 		await expect(page.getByRole('button', { name: 'Status is canceled' })).toHaveCount(0)
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 
 		// Unticking every value and clicking away takes the filter off too.
 		await trigger.click()
@@ -207,7 +219,7 @@ test.describe('dashboard', () => {
 		await cell.click({ position: { x: box.width - 4, y: box.height - 4 } })
 
 		await expect(trigger).toBeVisible()
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 	})
 
 	// @feature dashboard.move-resize dashboard.reset-layout
@@ -218,7 +230,7 @@ test.describe('dashboard', () => {
 	}) => {
 		const { workbook, dashboard, chart } = workbookWithDashboard
 		await page.goto(`${INSIGHTS_PATH}/workbook/${workbook.name}/dashboard/${dashboard.name}`)
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 
 		await page.getByRole('button', { name: 'Edit', exact: true }).click()
 
@@ -325,7 +337,7 @@ test.describe('dashboard', () => {
 	}) => {
 		const { workbook, dashboard, chart } = workbookWithDashboard
 		await page.goto(`${INSIGHTS_PATH}/workbook/${workbook.name}/dashboard/${dashboard.name}`)
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 
 		await page.getByRole('button', { name: 'Edit', exact: true }).click()
 
@@ -357,9 +369,7 @@ test.describe('dashboard', () => {
 		await runChartAsOwner(adminApi, chart.name)
 		await page.goto(`${INSIGHTS_PATH}/workbook/${workbook.name}/dashboard/${dashboard.name}`)
 
-		// The workbook header has its own Share button, and only the
-		// dashboard's one names itself through a label.
-		const shareButton = page.getByLabel('Share', { exact: true })
+		const shareButton = page.getByRole('button', { name: 'Share Dashboard' })
 		await expect(shareButton).toBeVisible()
 		await shareButton.click()
 
@@ -373,7 +383,7 @@ test.describe('dashboard', () => {
 		const written = page.waitForResponse((response) =>
 			(response.request().postData() || '').includes('update_access'),
 		)
-		await share.getByRole('button', { name: 'Done', exact: true }).click()
+		await share.getByRole('button', { name: 'Save', exact: true }).click()
 		await expect(page.getByText('Dashboard Access Updated')).toBeVisible()
 		await written
 
@@ -394,7 +404,7 @@ test.describe('dashboard', () => {
 	}) => {
 		const { workbook, dashboard } = workbookWithDashboard
 		await page.goto(`${INSIGHTS_PATH}/workbook/${workbook.name}/dashboard/${dashboard.name}`)
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 
 		await page.getByRole('button', { name: 'Edit', exact: true }).click()
 		await page.getByRole('button', { name: 'Filter', exact: true }).click()
@@ -432,9 +442,77 @@ test.describe('dashboard', () => {
 		await page.getByRole('option', { name: /canceled/ }).click()
 
 		await expect(page.getByRole('button', { name: 'Status equals canceled' })).toBeVisible()
-		// The chart still counts every order, so its value axis keeps the 1,800
+		// The chart still counts every order, so its value axis keeps the thousands
 		// tick that the 1,778 delivered orders set.
-		await expect(charts(page).getByText('1,800')).toBeVisible()
+		await expect(deliveredScale(page)).toBeVisible()
+	})
+
+	// @feature dashboard.filter-links
+	test('a user links a filter to a chart listed below the editor fold', async ({
+		page,
+		adminApi,
+		demoDataSource,
+		workbookWithQuery,
+	}) => {
+		const { workbook, query } = workbookWithQuery
+		const seeded = []
+		for (let index = 1; index <= 9; index++) {
+			seeded.push(
+				await createChart(adminApi, {
+					workbook: workbook.name,
+					query: query.name,
+					title: uniqueTitle(`Chart ${index}`),
+				}),
+			)
+		}
+		const last = seeded[seeded.length - 1]
+		const dashboard = await createDashboard(adminApi, {
+			workbook: workbook.name,
+			charts: seeded.map((chart) => chart.name),
+		})
+		await page.goto(`${INSIGHTS_PATH}/workbook/${workbook.name}/dashboard/${dashboard.name}`)
+
+		await page.getByRole('button', { name: 'Edit', exact: true }).click()
+		await page.getByRole('button', { name: 'Filter', exact: true }).click()
+		const editor = page.getByRole('dialog', { name: 'Edit Filter' })
+		await editor.getByLabel('Label').fill('Status')
+
+		// Nine charts list taller than the editor, so the list scrolls and the
+		// ninth comes to rest above the buttons rather than under them.
+		const lastRow = editor.getByText(last.title)
+		await lastRow.scrollIntoViewIfNeeded()
+		const row = await lastRow.boundingBox()
+		const save = await editor.getByRole('button', { name: 'Save', exact: true }).boundingBox()
+		expect(row!.y + row!.height).toBeLessThanOrEqual(save!.y)
+		// The switches follow the dashboard's charts in order, so the last is the ninth.
+		await editor.getByRole('switch').last().click()
+		await editor.getByPlaceholder('Select a column').click()
+		await page.getByRole('option', { name: 'order_status' }).click()
+		await editor.getByRole('button', { name: 'Save', exact: true }).click()
+		await expect(editor).toBeHidden()
+		await page.getByRole('button', { name: 'Done', exact: true }).click()
+
+		// The filter reads its values from the column of the chart it links.
+		await page.getByRole('button', { name: 'Status', exact: true }).click()
+		await expect(popover(page).getByText('delivered')).toBeVisible()
+	})
+
+	// @feature dashboard.list-view
+	test('a user opens a dashboard row menu in the list and goes to its workbook', async ({
+		page,
+		workbookWithDashboard,
+	}) => {
+		const { workbook, dashboard } = workbookWithDashboard
+		await page.goto(`${INSIGHTS_PATH}/dashboards`)
+		await page.getByPlaceholder('Title', { exact: true }).fill(dashboard.title)
+
+		// The row is a link to the dashboard, laid over the row, and the menu
+		// button sits above it.
+		const more = page.getByRole('button', { name: 'More', exact: true })
+		await expect(more).toHaveCount(1)
+		await more.click()
+		await page.getByRole('menuitem', { name: 'Open Workbook' }).click()
+		await expect(page).toHaveURL(new RegExp(`/workbook/${workbook.name}$`))
 	})
 
 	// @feature dashboard.drag-chart-from-sidebar
@@ -456,7 +534,7 @@ test.describe('dashboard', () => {
 		await expect(items(page)).toHaveCount(0)
 
 		// An empty dashboard shows no grid. Its empty state is inside the drop target.
-		const grid = page.getByText('This dashboard is empty')
+		const grid = page.getByText('Add a chart', { exact: true })
 		await page.getByRole('link', { name: chart.title }).dragTo(grid)
 
 		await expect(items(page).filter({ hasText: chart.title })).toHaveCount(1)
@@ -474,7 +552,7 @@ test.describe('dashboard', () => {
 		await page.reload()
 
 		await expect(items(page).filter({ hasText: chart.title })).toHaveCount(1)
-		await expect(charts(page).getByText('1,800')).toBeVisible({ timeout: 30_000 })
+		await expect(deliveredScale(page)).toBeVisible({ timeout: 30_000 })
 	})
 
 	// @feature dashboard.edit-chart dashboard.open-workbook

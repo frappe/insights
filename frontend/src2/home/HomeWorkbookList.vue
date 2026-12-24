@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Avatar, createListResource } from 'frappe-ui'
+import { Avatar, createResource } from 'frappe-ui'
 import { ArrowUpRight, Book } from 'lucide-vue-next'
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -8,22 +8,22 @@ import { __ } from '../translation'
 
 const router = useRouter()
 
-const workbooks = createListResource({
+// every workbook the reader may open, with its owner's name
+const listParams = (search_term = '') => ({
+	search_term,
+	limit: 20,
+	sources: ['created', 'shared', 'others'],
+})
+const workbooks = createResource({
+	url: 'insights.api.workbooks.get_workbooks',
+	params: listParams(),
 	cache: 'insights_workbooks',
-	doctype: 'Insights Workbook',
-	fields: ['name', 'title', 'owner', 'creation'],
-	pageLength: 20,
 	auto: true,
 })
 
 const searchQuery = ref('')
 watch(searchQuery, (query) => {
-	workbooks.filters = query
-		? {
-				title: ['like', `%${query}%`],
-		  }
-		: {}
-	workbooks.reload()
+	workbooks.submit(listParams(query))
 })
 </script>
 
@@ -38,12 +38,12 @@ watch(searchQuery, (query) => {
 		<div class="mt-3 flex-1 overflow-hidden p-1">
 			<!-- list of recent records -->
 			<ul
-				v-if="workbooks.list.data?.length > 0"
+				v-if="workbooks.data?.length > 0"
 				class="relative flex flex-1 flex-col overflow-y-auto"
 			>
 				<li class="border-b"></li>
 				<li
-					v-for="(row, idx) in workbooks.list.data"
+					v-for="(row, idx) in workbooks.data"
 					:key="idx"
 					class="flex h-10 cursor-pointer items-center gap-4 border-b transition-colors hover:bg-surface-gray-1"
 					@click="router.push(`/workbook/${row.name}`)"
@@ -51,8 +51,8 @@ watch(searchQuery, (query) => {
 					<ArrowUpRight class="h-4 w-4 text-ink-gray-6" stroke-width="1.5" />
 					<div class="w-[50%] truncate">{{ row.title }}</div>
 					<div class="flex-1 text-sm text-ink-gray-4">
-						<Avatar :label="row.owner" />
-						<span class="ml-1.5">{{ row.owner }}</span>
+						<Avatar :label="row.owner_name" />
+						<span class="ml-1.5">{{ row.owner_name }}</span>
 					</div>
 					<div class="flex-1 text-sm text-ink-gray-4">
 						{{ (dayjs(row.creation) as any).fromNow() }}

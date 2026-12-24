@@ -8,13 +8,15 @@
 // something.
 
 import type { Component, ComponentOptions } from 'vue'
-import type { GranularityType } from '../../helpers/constants'
+import type { DimensionGranularity, GranularityType } from '../../helpers/constants'
 import type { ConditionalColor, FormatGroupArgs } from '../../query/components/formatting_utils'
 import type {
 	AxisChartType,
 	ChartConfig,
 	NumberComparison,
+	NumberComparisonShow,
 	NumberFormat,
+	NumberTarget,
 	ReferenceLine,
 	Series,
 } from '../../types/chart.types'
@@ -29,7 +31,9 @@ import type {
 import { formatResultRows } from '../../query/helpers'
 import type { ChartAdapterInput } from './types'
 
-type DimensionSpec = string | { name: string; type?: ColumnDataType; granularity?: GranularityType }
+type DimensionSpec =
+	| string
+	| { name: string; type?: ColumnDataType; granularity?: DimensionGranularity }
 
 type MeasureSpec =
 	| string
@@ -536,12 +540,19 @@ type NumberValueSpec = {
 	targetValue?: number
 	/** Aims the reading at the `<name>_target` column `target` fills. */
 	targetColumn?: boolean
-	/** The one number the reading is compared with. Naming none compares nothing. */
+	/** Prints the gap to the target in the delta row, as the target's `gap`. */
+	targetGap?: NumberComparisonShow
+	/** The caption of that gap, as the target's `label`. */
+	targetLabel?: string
+	/** The one period the reading is compared with. Naming none compares nothing. */
 	comparison?: NumberComparison
 	/** The target column's data, one number per period. */
 	target?: (number | null)[]
 	/** Definitions and caveats, behind the card's mark. */
 	info?: string
+	/** A bar under the card for how far the reading has come. */
+	progress?: boolean
+	progressColor?: string
 }
 
 export type NumberChartSpec = {
@@ -590,12 +601,11 @@ export function numberChart(spec: NumberChartSpec): ChartAdapterInput {
 			...(value.shorten !== undefined ? { shorten_numbers: value.shorten } : {}),
 			...(value.color ? { color: value.color } : {}),
 			...(value.negativeIsBetter ? { negative_is_better: true } : {}),
-			...(value.targetValue !== undefined ? { target: { value: value.targetValue } } : {}),
-			...(value.targetColumn
-				? { target: { measure: toMeasure(`${value.name}_target`) } }
-				: {}),
+			...(targetOf(value) ? { target: targetOf(value) } : {}),
 			...(value.comparison ? { comparison: value.comparison } : {}),
 			...(value.info ? { info: value.info } : {}),
+			...(value.progress ? { progress: true } : {}),
+			...(value.progressColor ? { progress_color: value.progressColor } : {}),
 		})),
 		sparkline: Boolean(spec.sparkline),
 		...(spec.sparklineColor ? { sparkline_color: spec.sparklineColor } : {}),
@@ -639,6 +649,22 @@ export function numberChart(spec: NumberChartSpec): ChartAdapterInput {
 		...(spec.sparklineSeries
 			? { sparklineResult: sparklineResultOf(spec.sparklineSeries, period) }
 			: {}),
+	}
+}
+
+/** The target a value spec names, with how its gap prints, or none. */
+function targetOf(value: NumberValueSpec): NumberTarget | undefined {
+	const aim =
+		value.targetValue !== undefined
+			? { value: value.targetValue }
+			: value.targetColumn
+			  ? { measure: toMeasure(`${value.name}_target`) }
+			  : undefined
+	if (!aim) return undefined
+	return {
+		...aim,
+		...(value.targetGap ? { gap: value.targetGap } : {}),
+		...(value.targetLabel ? { label: value.targetLabel } : {}),
 	}
 }
 
@@ -755,6 +781,7 @@ export type TableChartSpec = {
 	numberFormat?: NumberFormat
 	numberFormats?: Record<string, NumberFormat>
 	colorScale?: boolean
+	blankEmptyCells?: boolean
 	/** A cell rule the author set, e.g. red wherever revenue falls under target. */
 	highlight?: { column: string; below: number; color: ConditionalColor }
 	stickyColumns?: string[]
@@ -786,6 +813,7 @@ export function tableChart(spec: TableChartSpec): ChartAdapterInput {
 		...(spec.numberFormat ? { number_format: spec.numberFormat } : {}),
 		...(spec.numberFormats ? { number_formats: spec.numberFormats } : {}),
 		...(spec.colorScale ? { enable_color_scale: true } : {}),
+		...(spec.blankEmptyCells ? { blank_empty_cells: true } : {}),
 		...(spec.highlight ? { conditional_formatting: cellRule(spec.highlight) } : {}),
 		...(spec.stickyColumns ? { sticky_columns: spec.stickyColumns } : {}),
 		...(spec.columnWidths ? { column_widths: spec.columnWidths } : {}),

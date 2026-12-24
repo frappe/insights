@@ -4,7 +4,7 @@ import { __ } from '../../translation'
 import { ColumnOption, GroupedColumnOption } from '../../types/query.types'
 import { column } from '../helpers'
 import FormatRule from './FormatRule.vue'
-import { FormatGroupArgs, FormattingMode } from './formatting_utils'
+import { FormatGroupArgs, FormattingMode, FormatType } from './formatting_utils'
 
 const props = defineProps<{
 	initialRule?: FormattingMode | null
@@ -28,14 +28,27 @@ const current = reactive<FormattingMode>(
 		  } as any),
 )
 
-const selectedFormatMode = ref<'cell_rules' | 'color_scale'>(
-	current.mode === 'color_scale' ? 'color_scale' : 'cell_rules',
+const SCALE_MODES = ['color_scale', 'deviation_rules', 'data_bars', 'change_rules'] as const
+const selectedFormatMode = ref<FormatType>(
+	(SCALE_MODES as readonly string[]).includes(current.mode)
+		? (current.mode as FormatType)
+		: 'cell_rules',
 )
+
+// A rule of another mode is a new object, so the old mode's keys must not
+// stay behind on the one that is saved.
+function replaceCurrent(next: FormattingMode) {
+	for (const key of Object.keys(current)) delete (current as any)[key]
+	Object.assign(current, next)
+}
 
 function applyFormatting() {
 	const group: FormatGroupArgs = { formats: [current], columns: [current.column] }
 	emit('select', group)
 }
+
+// A change rule with nothing to compare with changes nothing in the table.
+const isComplete = computed(() => current.mode !== 'change_rules' || !!current.against?.column_name)
 
 const hasChanged = computed(() => {
 	if (!props.initialRule) return true
@@ -59,6 +72,9 @@ const hasChanged = computed(() => {
 				:options="[
 					{ label: __('Highlight cells'), value: 'cell_rules' },
 					{ label: __('Color scale'), value: 'color_scale' },
+					{ label: __('Above or below normal'), value: 'deviation_rules' },
+					{ label: __('Data bars'), value: 'data_bars' },
+					{ label: __('Change from'), value: 'change_rules' },
 				]"
 			>
 			</FormControl>
@@ -66,14 +82,14 @@ const hasChanged = computed(() => {
 				:modelValue="current"
 				:columnOptions="props.columnOptions"
 				:formatMode="selectedFormatMode"
-				@update:modelValue="(val: any) => Object.assign(current, val)"
+				@update:modelValue="replaceCurrent"
 			/>
 		</div>
 		<div class="mt-6 flex items-center justify-end gap-2">
 			<Button
 				label="Apply"
 				variant="solid"
-				:disabled="!hasChanged"
+				:disabled="!hasChanged || !isComplete"
 				@click="applyFormatting"
 			/>
 		</div>

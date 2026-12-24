@@ -93,6 +93,7 @@ describe('what the author put on the table', () => {
 		expect(props.numberFormat).toBeUndefined()
 		expect(props.numberFormats).toBeUndefined()
 		expect(props.enableColorScale).toBeUndefined()
+		expect(props.blankEmptyCells).toBeUndefined()
 		expect(props.formatGroup).toBeUndefined()
 		expect(props.columnFormats).toBeUndefined()
 	})
@@ -107,6 +108,11 @@ describe('what the author put on the table', () => {
 		expect(props.formatGroup.columns.map((column: any) => column.column_name)).toEqual([
 			'revenue',
 		])
+	})
+
+	// @feature charts.table-blank-empty-cells
+	it('asks the grid to leave a missing number blank only when the author set it', () => {
+		expect(propsOf({ values: ['revenue'], blankEmptyCells: true }).blankEmptyCells).toBe(true)
 	})
 
 	// @feature charts.measure-unit

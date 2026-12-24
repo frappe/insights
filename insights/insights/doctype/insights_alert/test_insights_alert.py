@@ -1,6 +1,7 @@
 # Copyright (c) 2023, Frappe Technologies Pvt. Ltd. and Contributors
 # See license.txt
 
+from datetime import datetime
 from unittest.mock import patch
 
 import frappe
@@ -14,6 +15,7 @@ from insights.insights.doctype.insights_alert.insights_alert import (
     InsightsAlert,
     send_alerts,
 )
+from insights.insights.doctype.insights_query_v3.insights_query_v3 import InsightsQueryv3
 from insights.permission_user import permission_user
 from insights.tests.base import InsightsIntegrationTestCase
 from insights.tests.factories import (
@@ -34,6 +36,14 @@ def message_context(row_count=1):
         "count": row_count,
         "rows": [{"invoice": f"INV-{i}"} for i in range(row_count)],
     }
+
+
+def query_result(row_count=1):
+    """What `run_query` answers for a met condition."""
+    context = message_context(row_count)
+    return frappe._dict(
+        condition_met=True, rows=context["rows"], count=row_count, query_title=context["query"]["title"]
+    )
 
 
 def webhook_alert():
@@ -71,6 +81,23 @@ class TestWebhookPayload(IntegrationTestCase):
         self.assertNotIn("sekret-token", call.args[0])
 
     # @feature alerts.webhook
+    def test_a_send_without_a_token_has_no_authorization_header(self):
+        """Frappe reads any bearer token as OAuth, so Raven's guest endpoint would answer 401."""
+        doc = webhook_alert()
+        doc.webhook_token = None
+        with patch(POST) as post:
+            doc.send_webhook_alert("msg", message_context())
+        self.assertNotIn("Authorization", post.call_args.kwargs["headers"])
+
+    # @feature alerts.webhook
+    def test_content_carries_the_message_text(self):
+        """Raven's incoming webhook reads `content`, not `message`."""
+        payload, _ = self.post_one(message_context())
+        self.assertEqual(payload["content"], "**3 invoices are overdue**")
+        self.assertEqual(payload["content"], payload["message"])
+        self.assertEqual(payload["version"], 1)
+
+    # @feature alerts.webhook
     def test_rows_are_capped_and_the_cap_is_declared(self):
         payload, _ = self.post_one(message_context(row_count=ALERT_MAX_ROWS + 150))
         self.assertEqual(len(payload["context"]["rows"]), ALERT_MAX_ROWS)
@@ -82,6 +109,27 @@ class TestWebhookPayload(IntegrationTestCase):
         payload, _ = self.post_one(message_context(row_count=3))
         self.assertEqual(len(payload["context"]["rows"]), 3)
         self.assertFalse(payload["context"]["truncated"])
+
+
+class TestWebhookWithoutToken(InsightsIntegrationTestCase):
+    # @feature alerts.webhook
+    def test_a_webhook_alert_saves_without_a_token(self):
+        workbook = create_test_workbook("Administrator")
+        self.addCleanup(frappe.delete_doc, "Insights Workbook", workbook.name, force=True)
+        query = create_test_query("Administrator", workbook.name)
+        alert = frappe.get_doc(
+            doctype="Insights Alert",
+            title="Raven webhook",
+            channel="Webhook",
+            query=query.name,
+            frequency="Daily",
+            condition="q['status'] == 'Open'",
+            custom_condition=1,
+            message="{{ rows }}",
+            webhook_url="https://example.com/hooks/insights",
+        ).insert()
+        self.addCleanup(frappe.delete_doc, "Insights Alert", alert.name, force=True)
+        self.assertFalse(alert.get_password("webhook_token", raise_exception=False))
 
 
 class TestWebhookFailures(IntegrationTestCase):
@@ -150,8 +198,7 @@ class TestFailedAlertIsNotRetriedEveryTick(InsightsIntegrationTestCase):
         self.assertIsNone(self.alert.last_execution)
 
         with (
-            patch.object(InsightsAlert, "evaluate_condition", return_value=True),
-            patch.object(InsightsAlert, "get_message_context", return_value=message_context()),
+            patch.object(InsightsAlert, "run_query", return_value=query_result()),
             patch(POST, side_effect=requests.ConnectionError("endpoint is down")),
         ):
             send_alerts()
@@ -170,15 +217,86 @@ class TestFailedAlertIsNotRetriedEveryTick(InsightsIntegrationTestCase):
         detail = "Can't connect to MySQL server on '10.0.4.12'"
 
         with (
-            patch.object(InsightsAlert, "evaluate_condition", side_effect=frappe.ValidationError(detail)),
+            patch.object(InsightsAlert, "run_query", side_effect=frappe.ValidationError(detail)),
             patch("frappe.sendmail") as sendmail,
+            # counted as it is written: a read of Error Log goes through
+            # `frappe.db`, which a full suite may leave on another database
+            patch("frappe.log_error", wraps=frappe.log_error) as log_error,
         ):
             send_alerts()
 
+        self.assertEqual(sendmail.call_count, 1)
         message = sendmail.call_args.kwargs["message"]
         self.assertIn(self.alert.title, message)
         self.assertNotIn("10.0.4.12", message)
-        self.assertTrue(frappe.db.exists("Error Log", {"method": f"Failed to send alert: {self.alert.name}"}))
+        logged = [
+            call
+            for call in log_error.call_args_list
+            if call.kwargs.get("title") == f"Failed to send alert: {self.alert.name}"
+        ]
+        self.assertEqual(len(logged), 1)
+
+    # @feature alerts.failed-run-recorded
+    def test_a_run_killed_mid_query_is_not_due_on_the_next_tick(self):
+        """rq kills a job that outlives its timeout, and no handler runs. A
+        query that takes that long would otherwise run again on every tick."""
+
+        class HardKill(BaseException):
+            """Like the kill: no `except Exception` catches it."""
+
+        frappe.db.set_value("Insights Alert", self.alert.name, "last_execution", None)
+        frappe.db.commit()  # nosemgrep
+
+        with (
+            patch.object(InsightsQueryv3, "get_builder", side_effect=HardKill),
+            self.assertRaises(HardKill),
+        ):
+            send_alerts()
+        # the process died with what it had not committed
+        frappe.db.rollback()
+
+        self.assertFalse(frappe.get_doc("Insights Alert", self.alert.name).is_event_due())
+
+
+class AStoredCronTheSchedulerCannotRead(InsightsIntegrationTestCase):
+    """Insights before v3.50 suggested a Quartz cron, so a saved alert can hold
+    one. `send_alerts` rolls back what it catches, so the fixtures are committed."""
+
+    @classmethod
+    def before_class(cls):
+        cls.workbook = create_test_workbook("Administrator")
+        query = create_test_query("Administrator", cls.workbook.name)
+        cls.alert = frappe.get_doc(
+            doctype="Insights Alert",
+            title="Quartz noon",
+            channel="Webhook",
+            query=query.name,
+            frequency="Cron",
+            cron_format="0 12 * * *",
+            condition="q['status'] == 'Open'",
+            custom_condition=1,
+            message="{{ rows }}",
+            webhook_url="https://example.com/hooks/insights",
+            webhook_token="sekret-token",
+        ).insert()
+        frappe.db.set_value("Insights Alert", cls.alert.name, "cron_format", "0 0 12 * * ?")
+        frappe.db.commit()  # nosemgrep
+
+    @classmethod
+    def after_class(cls):
+        frappe.delete_doc("Insights Alert", cls.alert.name, force=True)
+        frappe.delete_doc("Insights Workbook", cls.workbook.name, force=True)
+        frappe.db.commit()  # nosemgrep
+
+    # @feature alerts.schedule
+    def test_stops_the_alert_and_tells_the_owner_once(self):
+        with patch("frappe.sendmail") as sendmail:
+            send_alerts()
+            send_alerts()
+
+        self.assertEqual(frappe.db.get_value("Insights Alert", self.alert.name, "disabled"), 1)
+        self.assertEqual(sendmail.call_count, 1)
+        self.assertIn("0 0 12 * * ?", sendmail.call_args.kwargs["message"])
 
 
 class ATickRunsEveryAlert(InsightsIntegrationTestCase):
@@ -468,6 +586,19 @@ class TestCondition(AlertOverSeededTodos):
             unmet.send_alert()
         self.assertEqual(sendmail.call_count, 0)
 
+    # @feature alerts.condition
+    def test_an_alert_whose_condition_is_not_met_is_not_due_until_its_next_window(self):
+        """Otherwise every four-minute tick runs its query again."""
+        alert = self.make_alert(condition="status == 'Nowhere'")
+        self.assertTrue(alert.is_event_due())
+
+        with patch("frappe.sendmail") as sendmail:
+            alert.send_alert()
+
+        self.assertEqual(sendmail.call_count, 0)
+        alert.reload()
+        self.assertFalse(alert.is_event_due())
+
     def assert_refused_with_one_message(self, condition, message):
         frappe.clear_messages()
         with self.assertRaises(frappe.ValidationError) as refusal:
@@ -525,6 +656,62 @@ class TestCondition(AlertOverSeededTodos):
 
 
 class TestRowsAnAlertIncludes(AlertOverSeededTodos):
+    # @feature alerts.condition alerts.message
+    def test_a_send_builds_the_query_once_and_reads_the_rows_only_when_it_sends(self):
+        """The condition and the count come from one aggregate, and the rows from
+        one more statement when the alert sends. A query that takes a minute used
+        to run three times and outlast the job's timeout."""
+        message = "{{ count }} todos, {{ rows[0].description }}, {{ rows[1].description }}"
+
+        builds, statements, sendmail = self.send(self.make_alert(message=message))
+        self.assertEqual((builds, statements), (1, 2))
+        # the whole count, and the first two rows in the query's own order
+        self.assertIn(
+            f"3 todos, {ALERT_TODO_PREFIX} Closed 3, {ALERT_TODO_PREFIX} Open 1",
+            sendmail.call_args.kwargs["message"],
+        )
+
+        builds, statements, sendmail = self.send(self.make_alert(condition="status == 'Nowhere'"))
+        self.assertEqual((builds, statements, sendmail.call_count), (1, 1, 0))
+
+    def send(self, alert):
+        """Send `alert` with a cap of two rows. Answers how many times the query
+        was built and how many statements ran, and the mail."""
+        from insights.insights.doctype.insights_query_v3 import insights_query_v3
+
+        query_class = insights_query_v3.InsightsQueryv3
+        with (
+            patch.object(
+                query_class, "get_builder", autospec=True, side_effect=query_class.get_builder
+            ) as builds,
+            patch.object(
+                insights_query_v3, "execute_ibis_query", wraps=insights_query_v3.execute_ibis_query
+            ) as statements,
+            patch(f"{InsightsAlert.__module__}.ALERT_MAX_ROWS", 2),
+            patch("frappe.sendmail") as sendmail,
+        ):
+            alert.send_alert()
+        return builds.call_count, statements.call_count, sendmail
+
+    # @feature alerts.condition
+    def test_a_condition_over_the_whole_result_decides_the_send(self):
+        """`count()` reads every row and `q.count()` is one value for the query.
+        Neither is a test of a single row, and both may decide the alert."""
+        for condition, met in (
+            ("count() > 2", True),
+            ("count() > 3", False),
+            ("q.count() > 2", True),
+            ("q.count() > 3", False),
+            ("(status == 'Open') & (count() > 2)", True),
+        ):
+            with self.subTest(condition=condition):
+                alert = self.make_alert(condition=condition, message="{{ count }} todos")
+                with patch("frappe.sendmail") as sendmail:
+                    alert.send_alert()
+                self.assertEqual(sendmail.call_count, int(met))
+                if met:
+                    self.assertIn("3 todos", sendmail.call_args.kwargs["message"])
+
     # @feature alerts.message alerts.webhook
     def test_the_rows_stop_at_the_cap_and_the_count_is_the_whole_result(self):
         """`send_alert` builds one context for every channel. So its count is the
@@ -565,10 +752,10 @@ class TestRowsAnAlertIncludes(AlertOverSeededTodos):
 
     # @feature alerts.condition alerts.message
     def test_a_script_query_is_read_fresh_for_the_condition_and_the_count(self):
-        """`send_alert` decides on `evaluate_condition` and mails
-        `get_message_context`. A script's output is cached separately from the
-        SQL over it. So an earlier run could fire the condition and print the
-        count from rows the script no longer returns."""
+        """`send_alert` decides on `run_query` and mails what it read. A script's
+        output is cached separately from the SQL over it. So an earlier run
+        could fire the condition and print the count from rows the script no
+        longer returns."""
         script = self.make_script_query(
             "results = frappe.get_all('ToDo', "
             f"filters={{'description': ['like', '{ALERT_TODO_PREFIX} Script%']}}, "
@@ -581,15 +768,16 @@ class TestRowsAnAlertIncludes(AlertOverSeededTodos):
         alert = self.make_alert(query=script, condition="status == 'Open'")
         # stands for an author's run of the query, or an earlier tick
         frappe.get_doc("Insights Query v3", script).execute()
-        self.assertFalse(alert.evaluate_condition())
+        self.assertFalse(alert.run_query().condition_met)
 
         opened = frappe.get_doc(
             {"doctype": "ToDo", "description": f"{ALERT_TODO_PREFIX} Script 2", "status": "Open"}
         ).insert(ignore_permissions=True)
         self.addCleanup(frappe.delete_doc, "ToDo", opened.name, force=True, ignore_permissions=True)
 
-        self.assertTrue(alert.evaluate_condition())
-        self.assertEqual(alert.get_message_context()["count"], 2)
+        result = alert.run_query()
+        self.assertTrue(result.condition_met)
+        self.assertEqual(result.count, 2)
 
     def make_script_query(self, code):
         return create_test_query(
@@ -670,6 +858,22 @@ class TestWhoMaySend(AlertOverSeededTodos):
                 update_share_permissions(self.workbook, [{"user": self.READER, "read": 1, "write": 1}])
                 self.assertEqual(send_unsaved(name), 1)
 
+    # @feature alerts.test-send
+    def test_a_writer_who_may_not_download_cannot_send_it(self):
+        """A send mails the rows, which `allow_download` keeps from them."""
+        from insights.api.workbooks import update_share_permissions
+
+        alert = self.make_alert(condition="status == 'Open'")
+        update_share_permissions(self.workbook, [{"user": self.READER, "read": 1, "write": 1}])
+        frappe.db.set_single_value("Insights Settings", "allow_download", 0)
+        self.addCleanup(frappe.db.set_single_value, "Insights Settings", "allow_download", 1)
+
+        with as_user(self.READER), patch("frappe.sendmail") as sendmail:
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_doc("Insights Alert", alert.name).test_alert()
+
+        self.assertEqual(sendmail.call_count, 0)
+
     # @feature alerts.enable
     def test_an_edit_by_another_writer_keeps_the_enabler_and_the_form_names_them(self):
         """`AlertSetupDialog` reads `permission_user` through `insights.api.get_doc`
@@ -747,6 +951,34 @@ class TestSchedule(AlertOverSeededTodos):
         every_minute.last_execution = add_to_date(now_datetime(), minutes=2)
         self.assertFalse(every_minute.is_event_due())
 
+    # @feature alerts.schedule
+    def test_a_cron_the_scheduler_cannot_read_refuses_the_save(self):
+        with self.assertRaises(frappe.ValidationError) as refusal:
+            self.make_alert(frequency="Cron", cron_format="0 0 12 * * ?")
+
+        self.assertIn("0 0 12 * * ?", str(refusal.exception))
+
+    # @feature alerts.schedule
+    def test_an_alert_holding_a_cron_the_scheduler_cannot_read_opens_and_disables(self):
+        alert = self.make_alert(frequency="Cron", cron_format="0 12 * * *")
+        alert.db_set("cron_format", "0 0 12 * * ?")
+
+        alert.reload()
+        self.assertIsNone(alert.as_dict()["next_execution"])
+        alert.disabled = 1
+        alert.save()
+
+    # @feature alerts.schedule
+    def test_an_alert_moved_off_cron_runs_on_its_frequency(self):
+        alert = self.make_alert(frequency="Cron", cron_format="*/5 * * * *")
+        alert.frequency = "Daily"
+        alert.save()
+        alert.reload()
+
+        self.assertFalse(alert.cron_format)
+        alert.last_execution = "2026-01-01 10:00:00"
+        self.assertEqual(alert.get_next_execution(), datetime(2026, 1, 2))
+
 
 class TestTelegram(AlertOverSeededTodos):
     """Telegram is an external service, so the bot is where the test stops."""
@@ -778,3 +1010,288 @@ class TestTelegram(AlertOverSeededTodos):
 
         bot.assert_called_once_with(token="bot-token")
         bot.return_value.send_message.assert_called_once_with(chat_id="-100123", text="3 open todos")
+
+    # @feature alerts.thread
+    def test_a_telegram_alert_sends_one_message_without_the_thread_markers(self):
+        self.set_token("bot-token")
+        alert = self.make_alert(
+            channel="Telegram",
+            telegram_chat_id="-100123",
+            recipients="",
+            message=THREADED_MESSAGE,
+        )
+
+        with patch("telegram.Bot") as bot:
+            alert.send_alert(force=True)
+
+        bot.return_value.send_message.assert_called_once_with(
+            chat_id="-100123", text="3 open todos\n\nFirst reply\n\nSecond reply"
+        )
+
+
+THREADED_MESSAGE = "{{ count }} open todos\n<!-- thread -->\nFirst reply\n\n<!-- thread -->\nSecond reply\n"
+
+
+def receiver_answer(body):
+    """A receiver's 201, with `body` as its JSON, or as its text when it is a string."""
+    response = requests.Response()
+    response.status_code = 201
+    response._content = (body if isinstance(body, str) else frappe.as_json(body)).encode()
+    return response
+
+
+class TestThread(AlertOverSeededTodos):
+    """A line holding only `<!-- thread -->` splits the message into a post and its thread."""
+
+    def send_webhook(self, message, answer):
+        alert = self.make_alert(
+            channel="Webhook",
+            recipients="",
+            webhook_url="https://example.com/hooks/insights",
+            message=message,
+        )
+        with patch(POST, return_value=receiver_answer(answer)) as post:
+            alert.send_alert()
+        return frappe.parse_json(post.call_args.kwargs["data"])
+
+    # @feature alerts.thread
+    def test_a_message_with_thread_markers_posts_its_first_part_and_the_rest_as_its_thread(self):
+        payload = self.send_webhook(THREADED_MESSAGE, {"message_id": "m1", "thread_messages": 2})
+
+        self.assertEqual(payload["content"], "3 open todos")
+        self.assertEqual(payload["thread"], ["First reply", "Second reply"])
+        self.assertEqual(payload["message"], "3 open todos\n\nFirst reply\n\nSecond reply")
+        self.assertEqual(payload["version"], 1)
+
+    # @feature alerts.thread alerts.webhook
+    def test_a_message_without_a_thread_marker_posts_as_before(self):
+        """A receiver that answers `ok`, as Raven does without a thread, still delivers."""
+        payload = self.send_webhook("{{ count }} open todos\n<!-- not a thread -->\n", "ok")
+
+        self.assertNotIn("thread", payload)
+        self.assertEqual(payload["content"], "3 open todos\n<!-- not a thread -->")
+        self.assertEqual(payload["message"], payload["content"])
+
+    # @feature alerts.thread
+    def test_a_thread_the_receiver_does_not_confirm_fails_the_send(self):
+        """A receiver that does not read `thread` posts the first message and
+        answers as it always does. The send must not then count as delivered."""
+        for answer in ("ok", {"message_id": "m1"}, {"message_id": "m1", "thread_messages": 1}, [2]):
+            with self.subTest(answer=answer), self.assertRaises(frappe.ValidationError) as refusal:
+                self.send_webhook(THREADED_MESSAGE, answer)
+            self.assertIn("did not confirm the thread", str(refusal.exception))
+
+    # @feature alerts.thread
+    def test_a_thread_the_receiver_refuses_fails_the_send_with_its_reason(self):
+        """Raven refuses a thread of more than 20 messages, and says so in its answer."""
+        refusal = receiver_answer("thread can have at most 20 messages")
+        refusal.status_code = 400
+        alert = self.make_alert(
+            channel="Webhook",
+            recipients="",
+            webhook_url="https://example.com/hooks/insights",
+            message=THREADED_MESSAGE,
+        )
+
+        with patch(POST, return_value=refusal), self.assertRaises(frappe.ValidationError) as failure:
+            alert.send_alert()
+
+        self.assertIn("returned 400: thread can have at most 20 messages", str(failure.exception))
+
+    # @feature alerts.thread alerts.email
+    def test_an_email_alert_sends_one_message_without_the_thread_markers(self):
+        alert = self.make_alert(message=THREADED_MESSAGE)
+
+        with patch("frappe.sendmail") as sendmail:
+            alert.send_alert()
+
+        body = sendmail.call_args.kwargs["message"]
+        self.assertNotIn("<!--", body)
+        for part in ("3 open todos", "First reply", "Second reply"):
+            self.assertIn(part, body)
+
+
+class TestMessageQueries(AlertOverSeededTodos):
+    """An alert's message reads more queries than its own, as `queries.<alias>`."""
+
+    @classmethod
+    def before_class(cls):
+        super().before_class()
+        cls.closed = create_test_query(
+            "Administrator",
+            cls.workbook,
+            title="Closed todos",
+            operations=[
+                {
+                    "type": "source",
+                    "table": {"type": "table", "data_source": "Site DB", "table_name": "tabToDo"},
+                },
+                {
+                    "type": "filter",
+                    "column": {"type": "column", "column_name": "description"},
+                    "operator": "contains",
+                    "value": f"{ALERT_TODO_PREFIX} Closed",
+                },
+            ],
+        ).name
+        frappe.db.commit()  # nosemgrep
+
+    def message_query(self, alias, query):
+        return {"alias": alias, "query": query}
+
+    # @feature alerts.message-queries
+    def test_each_message_query_runs_once_a_send_and_the_message_reads_its_rows_and_count(self):
+        from insights.insights.doctype.insights_query_v3 import insights_query_v3
+
+        alert = self.make_alert(
+            message="{{ count }} todos, {{ queries.closed.count }} closed: {{ queries.closed.rows[0].description }}",
+            queries=[self.message_query("closed", self.closed)],
+        )
+
+        with (
+            patch.object(
+                insights_query_v3, "execute_ibis_query", wraps=insights_query_v3.execute_ibis_query
+            ) as statements,
+            patch("frappe.sendmail") as sendmail,
+        ):
+            alert.send_alert()
+
+        # the alert's own aggregate and rows, and one for the message query
+        self.assertEqual(statements.call_count, 3)
+        self.assertIn(
+            f"3 todos, 1 closed: {ALERT_TODO_PREFIX} Closed 3", sendmail.call_args.kwargs["message"]
+        )
+
+    # @feature alerts.message-queries
+    def test_a_message_that_reads_a_name_with_no_query_fails_the_send(self):
+        """A misspelled name would otherwise post the word None, or a Jinja note, in its place."""
+        alert = self.make_alert(
+            message="{{ queries.closd.count }} closed", queries=[self.message_query("closed", self.closed)]
+        )
+
+        with patch("frappe.sendmail") as sendmail, self.assertRaisesRegex(Exception, "closd"):
+            alert.send_alert()
+
+        self.assertEqual(sendmail.call_count, 0)
+
+    # @feature alerts.message-queries
+    def test_a_message_query_that_fails_fails_the_send(self):
+        failing = create_test_query(
+            "Administrator",
+            self.workbook,
+            title="Failing message query",
+            operations=[{"type": "code", "code": "frappe.throw('the source is down')"}],
+        ).name
+        alert = self.make_alert(message="{{ count }} todos", queries=[self.message_query("down", failing)])
+
+        with patch("frappe.sendmail") as sendmail, self.assertRaises(frappe.ValidationError):
+            alert.send_alert()
+
+        self.assertEqual(sendmail.call_count, 0)
+
+    # @feature alerts.message-queries
+    def test_a_message_query_past_the_row_cap_fails_the_send(self):
+        """Its count would be the cap, not the total, and the message would post it."""
+        alert = self.make_alert(
+            message="{{ queries.open.count }} open", queries=[self.message_query("open", self.query)]
+        )
+
+        with (
+            patch(f"{InsightsAlert.__module__}.ALERT_MAX_ROWS", 2),
+            patch("frappe.sendmail") as sendmail,
+            self.assertRaises(frappe.ValidationError) as refusal,
+        ):
+            alert.send_alert()
+
+        self.assertIn("more than 2 rows", str(refusal.exception))
+        self.assertEqual(sendmail.call_count, 0)
+
+    # @feature alerts.message-queries
+    def test_a_message_query_from_another_workbook_is_refused_at_save_and_at_send(self):
+        """The workbook decides who may send the alert, so a message query from
+        another would send rows that workbook's writers never granted."""
+        other = create_test_workbook("Administrator", title="Other Workbook").name
+        self.addCleanup(frappe.delete_doc, "Insights Workbook", other, force=True)
+        foreign = create_test_query("Administrator", other, title="Foreign todos").name
+
+        with self.assertRaises(frappe.ValidationError) as refusal:
+            self.make_alert(queries=[self.message_query("foreign", foreign)])
+        self.assertIn("not in this alert's workbook", str(refusal.exception))
+
+        # a test send runs an unsaved alert, which no save has checked
+        alert = frappe.new_doc("Insights Alert")
+        alert.update(
+            {
+                "title": "Open todos",
+                "channel": "Email",
+                "query": self.query,
+                "frequency": "Daily",
+                "custom_condition": 1,
+                "condition": "status == 'Open'",
+                "message": "{{ queries.foreign.count }}",
+                "recipients": "someone@external.example.org",
+                "queries": [self.message_query("foreign", foreign)],
+            }
+        )
+        with patch("frappe.sendmail") as sendmail, self.assertRaises(frappe.ValidationError):
+            alert.test_alert()
+        self.assertEqual(sendmail.call_count, 0)
+
+    # @feature alerts.message-queries
+    def test_a_message_query_its_sender_may_not_read_is_not_sent(self):
+        """Checked at every send, as the alert's own query is, for the user it
+        runs as. A User Permission can keep a writer of the workbook to some of
+        its queries, and leave the alert alone."""
+        from insights.api.workbooks import update_share_permissions
+
+        reader = "alert_message_reader@test.com"
+        create_user(reader, first_name="Message", last_name="Reader", roles="Insights User")
+        self.addCleanup(delete_users, reader)
+        update_share_permissions(self.workbook, [{"user": reader, "read": 1, "write": 1}])
+        self.addCleanup(update_share_permissions, self.workbook, [])
+        alert = self.make_alert(queries=[self.message_query("closed", self.closed)])
+
+        # forced: the reader may not read the todos the condition tests
+        with permission_user(reader), patch("frappe.sendmail") as sendmail:
+            alert.send_alert(force=True)
+        self.assertEqual(sendmail.call_count, 1)
+
+        frappe.get_doc(
+            doctype="User Permission",
+            user=reader,
+            allow="Insights Query v3",
+            for_value=self.query,
+            apply_to_all_doctypes=0,
+            applicable_for="Insights Query v3",
+        ).insert(ignore_permissions=True)
+        with (
+            permission_user(reader),
+            patch("frappe.sendmail") as sendmail,
+            self.assertRaises(frappe.PermissionError) as refusal,
+        ):
+            alert.send_alert(force=True)
+
+        self.assertIn("Closed todos", str(refusal.exception))
+        self.assertEqual(sendmail.call_count, 0)
+
+    # @feature alerts.message-queries
+    def test_a_message_query_needs_a_name_the_message_can_read_once(self):
+        for queries in (
+            [self.message_query("closed todos", self.closed)],
+            [self.message_query("1closed", self.closed)],
+            [self.message_query("items", self.closed)],
+            [self.message_query("closed", "")],
+            [self.message_query("closed", self.closed), self.message_query("closed", self.query)],
+        ):
+            with self.subTest(queries=queries), self.assertRaises(frappe.ValidationError):
+                self.make_alert(queries=queries)
+
+    # @feature alerts.message-queries
+    def test_a_query_an_alert_message_reads_is_not_deleted_until_the_alert_lets_it_go(self):
+        alert = self.make_alert(queries=[self.message_query("closed", self.closed)])
+
+        with self.assertRaises(frappe.LinkExistsError):
+            frappe.delete_doc("Insights Query v3", self.closed)
+
+        self.assertTrue(frappe.db.exists("Insights Query v3", self.closed))
+        self.assertEqual(frappe.get_doc("Insights Alert", alert.name).queries[0].query, self.closed)

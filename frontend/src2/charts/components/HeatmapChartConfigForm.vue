@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { __ } from '../../translation'
 import { HeatmapChartConfig } from '../../types/chart.types'
-import { ColumnOption, DimensionOption } from '../../types/query.types'
+import { ColumnOption, Dimension, DimensionOption, Measure } from '../../types/query.types'
 import CollapsibleSection from './CollapsibleSection.vue'
 import InlineFormControlLabel from '../../components/InlineFormControlLabel.vue'
 import NumberInput from '../../components/NumberInput.vue'
@@ -17,9 +17,9 @@ const props = defineProps<{
 const config = defineModel<HeatmapChartConfig>({
 	required: true,
 	default: () => ({
-		x_column: {},
-		y_column: {},
-		value_column: {},
+		x_column: {} as Dimension,
+		y_column: {} as Dimension,
+		value_column: {} as Measure,
 	}),
 })
 </script>

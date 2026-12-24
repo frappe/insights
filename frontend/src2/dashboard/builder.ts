@@ -8,15 +8,18 @@
 import { computed, provide, reactive, watch } from 'vue'
 import { safeJSONParse, waitUntil } from '../helpers'
 import { __ } from '../translation'
+import { duplicateWorkbookItem } from '../workbook/workbook_items'
 import type { BreakpointKey, Layout, WorkbookChart } from '../types/workbook.types'
 import useDashboard from './dashboard'
 import { BASE_BREAKPOINT } from './grid_placement'
 import {
+	type DashboardAction,
 	cellRulesFor,
 	type DashboardInBuilder,
 	type DashboardViewItem,
 	type FilterState,
 } from './view'
+import type { GranularityType } from '../helpers/constants'
 
 /** The charts this dashboard may use: the workbook's, not every chart on the site. */
 export const chartOptionsKey = 'dashboardChartOptions'
@@ -74,19 +77,22 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 			dashboard.updateFilterState(filter_name, filter?.operator, filter?.value),
 		// Unlike a reader, the builder can get values for a filter whose link is not
 		// saved yet. The values come from the linked chart.
-		filterValues: (filter_name: string, search_term?: string) => {
+		filterValues: (
+			filter_name: string,
+			search_term?: string,
+			granularity?: GranularityType,
+		) => {
 			const filter = dashboard.doc.items.find(
 				(item) => item.type === 'filter' && item.filter_name === filter_name,
 			)
 			const linked = Object.keys((filter?.type === 'filter' && filter.links) || {})[0]
 			if (!linked) return Promise.resolve([])
-			return dashboard.getDistinctColumnValues(filter_name, search_term, linked)
+			return dashboard.getDistinctColumnValues(filter_name, search_term, linked, granularity)
 		},
 		filterRange: dashboard.getFilterColumnRange,
 		cardFilters: computed(() => dashboard.cardFilters),
 		setCardFilters: dashboard.setCardFilters,
-		cardValues: (chart: string, column: string, search_term?: string) =>
-			dashboard.getCardColumnValues(chart, column, search_term),
+		cardValues: dashboard.getCardColumnValues,
 		cardRange: (chart: string, column: string) => dashboard.getCardColumnRange(chart, column),
 		filtered: dashboard.cardIsFiltered,
 		resetCardFilters: dashboard.resetCardFilters,
@@ -107,25 +113,33 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 			arranging: computed(() =>
 				dashboard.editing ? dashboard.arranging : BASE_BREAKPOINT.key,
 			),
-			menuOptions: computed(() =>
+			menuOptions: computed((): DashboardAction[] =>
 				dashboard.editing
 					? [
 							{
 								label: __('Compact Layout'),
 								icon: dashboard.doc.vertical_compact_layout
-									? 'check-square'
-									: 'square',
+									? 'lucide-check-square'
+									: 'lucide-square',
 								onClick: () =>
 									(dashboard.doc.vertical_compact_layout =
 										!dashboard.doc.vertical_compact_layout),
 							},
 							{
 								label: __('Reset Layout'),
-								icon: 'refresh-ccw',
+								icon: 'lucide-refresh-ccw',
 								onClick: dashboard.discardEditing,
 							},
 					  ]
-					: [],
+					: dashboard.doc.read_only
+					  ? []
+					  : [
+								{
+									label: __('Duplicate Dashboard'),
+									icon: 'lucide-copy-plus',
+									onClick: () => duplicateWorkbookItem(dashboard, 'dashboard'),
+								},
+					    ],
 			),
 			moveItems: (key: BreakpointKey, layouts: Layout[], before: Layout[]) =>
 				dashboard.moveItems(key, layouts, before, dashboard.doc.vertical_compact_layout),
@@ -135,6 +149,11 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 				event.dataTransfer.dropEffect = 'copy'
 			},
 			drop: dropChart,
+			// an empty dashboard offers this before editing starts
+			pickCharts: () => {
+				dashboard.editing = true
+				dashboard.pickingCharts = true
+			},
 		}),
 	}) as DashboardInBuilder
 }

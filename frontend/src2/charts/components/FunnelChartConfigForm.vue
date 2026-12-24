@@ -26,8 +26,8 @@ const config = defineModel<FunnelChartConfig>({
 	required: true,
 	default: () => ({
 		measures: [],
-		label_column: {},
-		value_column: {},
+		label_column: {} as Dimension,
+		value_column: {} as Measure,
 	}),
 })
 

@@ -12,7 +12,9 @@ wherever the chart runs, from the config alone.
 The output is `source + config filters + the chart's own summarize/pivot +
 order-by`, in that order. Dashboard filter state is not part of it. It arrives
 as the `adhoc_filters` argument of execution and is applied to the query it
-names.
+names. A span a dashboard lends a Number card with no Period of its own
+(`dashboard_period`) is written into the config before derivation, so
+derivation still reads the config alone.
 
 A span number card also derives a second list, `sparkline_operations`. It
 answers how the number moved rather than what the number is, and the two
@@ -24,12 +26,27 @@ operations.
 """
 
 import copy
+import datetime
 import json
+import math
 import secrets
 
 from frappe import _
+from frappe.utils import add_to_date, get_datetime
 
-from insights.insights.query_builders.sql_functions import span_unit
+from insights.insights.doctype.insights_chart_v3.chart_grain import AUTO, derived_grain, timed_grain
+from insights.insights.doctype.insights_data_source_v3.ibis_utils import (
+    parse_bare_date,
+    parse_bare_minute,
+    sanitize_name,
+)
+from insights.insights.query_builders.sql_functions import (
+    get_fiscal_period,
+    parse_time_span,
+    read_timespan,
+    resolve_instants,
+    span_unit,
+)
 
 AXIS_CHARTS = ("Bar", "Line", "Row")
 CHART_TYPES = (
@@ -45,6 +62,27 @@ CHART_TYPES = (
 )
 
 DEFAULT_MAX_COLUMN_VALUES = 10
+
+# how many points an `auto` axis is cut into at most, over the stretch the reader
+# asked for: the stretch the chart's filters bound (`bounded_span`), or the span
+# of its rows when they bound none. A month at day is 31 and a quarter at day
+# is 92, so a month reads daily, a quarter weekly (14) and a year weekly (53).
+# A card a few hundred pixels wide still has room between 60 bars
+AUTO_AXIS_POINTS = 60
+
+# a window a reader wrote in minutes or hours (`timed_rule`) is one they watch
+# closely, such as an incident, so it reads by the minute up to three hours:
+# 180 minutes and the one a window starting partway through a minute spills
+# into. Past that it reads by the hour, and past what hours fit it falls back
+# to `AUTO_AXIS_POINTS`. Day spans keep that rule, so no existing chart moves
+TIMED_AXIS_POINTS = 181
+TIMED_GRAINS = ("minute", "hour")
+
+# the grain an `auto` axis groups by when nothing resolved it: a reader that
+# builds the pipeline without running it, such as a check of a chart's sorts.
+# It is the grain a new date axis defaulted to before `auto` existed, and a
+# time of day has no month
+UNRESOLVED_AUTO_GRAINS = {"Date": "month", "Datetime": "month", "Time": "hour"}
 
 # A dimension that has an order of its own is plotted in that order. One that
 # has none is left in the order the result arrived in. Dates and times are
@@ -155,6 +193,23 @@ def column_granularity(operations: list[dict]) -> dict:
                 granularity[result_column(dimension)] = dimension["granularity"]
 
     return granularity
+
+
+def auto_axis(chart_type: str, config: dict | None) -> dict | None:
+    """The date x axis of an axis chart left at the `auto` grain, or nothing.
+
+    The grain follows the span the chart is read over, so it is resolved where
+    the chart runs with its dashboard's filters (`InsightsChartv3.take_auto_grain`)
+    and written into the config before derivation reads it.
+    """
+    if chart_type not in AXIS_CHARTS:
+        return None
+
+    dimension = ((config or {}).get("x_axis") or {}).get("dimension") or {}
+    if dimension.get("granularity") != AUTO or not dimension.get("column_name"):
+        return None
+
+    return dimension
 
 
 def config_errors(chart_type: str, query: str, config: dict | None) -> list[str]:
@@ -272,6 +327,247 @@ def _period(config: dict) -> dict:
     return {"grain": grain} if grain else {}
 
 
+def dashboard_period(
+    chart_type: str, query: str, config: dict | None, adhoc_filters: dict | None
+) -> tuple[dict | None, dict | None]:
+    """The Period a dashboard lends a card that states none, and the filters left
+    once the card has taken it.
+
+    A `within` filter on the card's date column names a span, which is what a
+    Period is. Left as a row filter it would drop the comparison spans, so the
+    card reads it as its Period instead, and the filter no longer applies to it.
+    Only a lone filter on that column is lent: any other filter there would cut
+    the comparison spans again.
+    """
+    if chart_type != "Number" or not adhoc_filters or _malformed_slots(config, chart_type):
+        return None, adhoc_filters
+
+    config = _config_for_derivation(config, chart_type)
+    column_name = (config.get("date_column") or {}).get("column_name")
+    if _period(config) or not column_name:
+        return None, adhoc_filters
+
+    group = adhoc_filters.get(query) or {}
+    on_column = [
+        rule
+        for rule in group.get("filters") or []
+        if (rule.get("column") or {}).get("column_name") == column_name
+    ]
+    if len(on_column) != 1 or on_column[0].get("operator") != "within":
+        return None, adhoc_filters
+
+    span = on_column[0]
+    window = _span_of(span.get("value"))
+    if not window or _window_errors({**config, "window": window}):
+        return None, adhoc_filters
+
+    rest = [rule for rule in group["filters"] if rule is not span]
+    adhoc_filters = {key: value for key, value in adhoc_filters.items() if key != query}
+    if rest:
+        adhoc_filters[query] = {**group, "filters": rest}
+
+    return window, adhoc_filters or None
+
+
+def _span_of(value) -> dict | None:
+    """The Period a `within` value names, in the shapes a dashboard filter writes it."""
+    if isinstance(value, list):
+        value = " ".join(str(word) for word in value)
+    if isinstance(value, str):
+        value = {"span": value}
+    if not isinstance(value, dict) or value.get("shift") or not _span_unit(value.get("span")):
+        return None
+
+    return {key: value[key] for key in ("span", "anchor") if value.get(key)}
+
+
+# the steps of a source query a filter on a column still holds through: each
+# leaves the column's rows as they are, or names the columns it leaves. Any
+# other step can make the column a different one from the column filtered
+KEEP_COLUMNS = ("filter", "filter_group", "order_by", "limit", "select", "remove")
+# the steps that keep every column but the one they name
+NAME_A_COLUMN = ("mutate", "sql_column", "rename", "cast")
+
+
+def bounded_span(
+    query: str,
+    query_operations: list[dict] | None,
+    config: dict | None,
+    adhoc_filters: dict | None,
+    column: dict,
+) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """The stretch of `column` the filters on a chart let through, when they
+    bound both ends of it, or nothing.
+
+    Three sets of filters reach the rows a chart groups: the dashboard's, routed
+    to the chart's query; the chart's own; and the source query's filter steps,
+    read only back to the last step that could redefine the column. Where they
+    agree the rows must lie in a stretch, that is the stretch the reader asked
+    for, and an `auto` axis is cut to fit it without reading the rows.
+    The end is exclusive.
+    """
+    if column.get("type") not in ("Date", "Datetime"):
+        return None
+
+    start, end = None, None
+    for rule in _bounding_rules(query, query_operations, config, adhoc_filters, column):
+        first, last = _rule_bounds(rule.get("operator"), rule.get("value"))
+        if first is not None:
+            start = first if start is None else max(start, first)
+        if last is not None:
+            end = last if end is None else min(end, last)
+
+    if start is None or end is None:
+        return None
+    return start, max(start, end)
+
+
+def bounded_grain(
+    query: str,
+    query_operations: list[dict] | None,
+    config: dict | None,
+    adhoc_filters: dict | None,
+    column: dict,
+    grains: dict,
+) -> tuple[str | None, bool]:
+    """The grain an `auto` axis on `column` reads at, from the stretch its
+    filters bound (`bounded_span`), or nothing when they bound none, and
+    whether it was cut at `TIMED_AXIS_POINTS`.
+
+    A stretch some rule wrote in minutes or hours (`timed_rule`) reads at
+    `TIMED_AXIS_POINTS` while a minute or an hour fits it; any other at
+    `AUTO_AXIS_POINTS`.
+    """
+    span = bounded_span(query, query_operations, config, adhoc_filters, column)
+    if not span:
+        return None, False
+    seconds = (span[1] - span[0]).total_seconds()
+    rules = _bounding_rules(query, query_operations, config, adhoc_filters, column)
+    if any(timed_rule(rule.get("operator"), rule.get("value")) for rule in rules):
+        grain = timed_grain(grains, seconds, TIMED_GRAINS, TIMED_AXIS_POINTS)
+        if grain:
+            return grain, True
+    return derived_grain(grains, seconds, AUTO_AXIS_POINTS), False
+
+
+def timed_rule(operator: str, value) -> bool:
+    """A rule written finer than a day: a span of minutes or hours, or a range
+    between two times written to the minute, as a Datetime filter sends them."""
+    if operator == "within":
+        try:
+            return bool(parse_time_span(read_timespan(value)[0]))
+        except Exception:
+            return False  # nosemgrep - a span that does not read is no time span
+    if operator == "between" and isinstance(value, list | tuple) and len(value) == 2:
+        return all(isinstance(v, str) and parse_bare_minute(v) for v in value)
+    return False
+
+
+def _bounding_rules(query, query_operations, config, adhoc_filters, column):
+    """The And rules on `column` that cut a stretch of it, from the three sets
+    of filters `bounded_span` reads."""
+    if column.get("type") not in ("Date", "Datetime"):
+        return
+
+    name = column["name"]
+    groups = [(adhoc_filters or {}).get(query), (config or {}).get("filters")]
+    groups += _steps_since_defined(query_operations or [], name)
+
+    for rule in _and_rules(groups):
+        if (rule.get("column") or {}).get("column_name") != name:
+            continue
+        if _rule_bounds(rule.get("operator"), rule.get("value")):
+            yield rule
+
+
+def _steps_since_defined(operations: list[dict], name: str) -> list[dict]:
+    """The filter steps of a query that apply to the column it ends with."""
+    steps = []
+    for step in reversed(operations):
+        kind = step.get("type")
+        if kind in NAME_A_COLUMN:
+            # the engine names a column as `sanitize_name` writes it, so
+            # "Posting Date" lands on `posting_date`
+            named = {step.get("new_name"), (step.get("column") or {}).get("column_name")}
+            if sanitize_name(name) in {sanitize_name(n) for n in named if n}:
+                break
+        elif kind not in KEEP_COLUMNS:
+            break
+        if kind in ("filter", "filter_group"):
+            steps.append(step)
+    return steps
+
+
+def _and_rules(groups):
+    """The rules every row must pass: a lone filter, or the rules of an And
+    group. An Or group bounds nothing on its own, so it is skipped whole."""
+    for group in groups:
+        if not group:
+            continue
+        if group.get("type") != "filter_group" and "filters" not in group:
+            yield group
+            continue
+        rules = group.get("filters") or []
+        if group.get("logical_operator", "And") == "And" or len(rules) == 1:
+            yield from rules
+
+
+def _rule_bounds(operator: str, value):
+    """The (start, end) one rule cuts, either open as None, or nothing for a
+    rule that bounds no stretch. A bare date names a whole day, as the engine
+    reads it (`DAY_OPERATORS`)."""
+    if operator == "within":
+        try:
+            return resolve_instants(value)
+        except Exception:
+            return None  # nosemgrep - a span that does not resolve bounds nothing; the rows are read instead
+
+    if operator == "between":
+        if not isinstance(value, list | tuple) or len(value) != 2:
+            return None
+        first, last = _instant(value[0]), _instant(value[1])
+        if not first or not last:
+            return None
+        return first[0], last[1]
+
+    day = _instant(value)
+    if not day:
+        return None
+    start, end = day
+    return {
+        "=": (start, end),
+        ">=": (start, None),
+        ">": (end, None),
+        "<=": (None, end),
+        "<": (None, start),
+    }.get(operator)
+
+
+def _instant(value) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """The stretch a filter value names: a whole day for a bare date, one
+    moment for a timestamp, nothing for a value that is not a date."""
+    if isinstance(value, dict | list) or not value:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value, value
+    day = value if isinstance(value, datetime.date) else parse_bare_date(value)
+    if day:
+        return _midnight(day), _midnight(day) + datetime.timedelta(days=1)
+    minute = parse_bare_minute(value)
+    if minute:
+        return minute, minute + datetime.timedelta(minutes=1)
+    try:
+        moment = datetime.datetime.fromisoformat(str(value))
+    except ValueError:
+        return None  # nosemgrep - a value that is no date bounds nothing
+    moment = moment.replace(tzinfo=None)
+    return moment, moment
+
+
+def _midnight(day) -> datetime.datetime:
+    return datetime.datetime.combine(day, datetime.time.min)
+
+
 def _window_errors(config: dict) -> list[str]:
     """Why a card with a period cannot be derived, empty when it can.
 
@@ -320,6 +616,9 @@ def _add_axis_operation(operations: list[dict], config: dict):
     values = _named_measures(s.get("measure") for s in series) or [count_of_rows()]
 
     x_dimension = (config.get("x_axis") or {}).get("dimension") or {}
+    if x_dimension.get("granularity") == AUTO:
+        grain = UNRESOLVED_AUTO_GRAINS.get(x_dimension.get("data_type"), "month")
+        x_dimension = {**x_dimension, "granularity": grain}
     split_by = (config.get("split_by") or {}).get("dimension") or {}
 
     if split_by.get("column_name"):
@@ -480,6 +779,7 @@ SPARKLINE_GRAINS = {
     "quarter": "month",
     "year": "month",
     "fiscal year": "month",
+    "fiscal quarter": "month",
 }
 
 
@@ -556,9 +856,8 @@ def comparison_timespans(chart_type: str, config: dict | None) -> dict[str, dict
 def plotted_measures(chart_type: str, config: dict | None) -> list[dict]:
     """The measures a card plots, which is fewer than a Number card summarizes.
 
-    A target and a comparison are measures of the card's own result, read off
-    its row and never plotted, so a surface asking what the card shows wants the
-    readings alone. Every other chart type plots every measure it names, and
+    A target that names a Measure reads it off the card's own row and never
+    plots it, so a surface asking what the card shows wants the readings alone. Every other chart type plots every measure it names, and
     says so by answering with nothing for this question.
     """
     if chart_type != "Number":
@@ -582,9 +881,16 @@ def period_grain(chart_type: str, config: dict | None) -> str:
     return _period(_config_for_derivation(config, chart_type)).get("grain") or ""
 
 
-def grain_step(granularity: str) -> dict:
-    """One bucket of a grain, as `add_to_date` keyword arguments."""
-    return {"fiscal_year": {"years": 1}, "quarter": {"months": 3}}.get(granularity) or {f"{granularity}s": 1}
+def adjacent_bucket(granularity: str, start, direction: int = 1) -> datetime.datetime:
+    """The start of the bucket after the one `start` opens, or before it with
+    `direction` -1. A fiscal bucket follows the fiscal start day, which a month
+    shorter than it moves."""
+    start = get_datetime(start)
+    months = {"fiscal_year": 12, "fiscal_quarter": 3}.get(granularity)
+    if months:
+        return get_datetime(get_fiscal_period(start, months, direction)[0])
+    unit, count = {"quarter": ("months", 3)}.get(granularity) or (f"{granularity}s", 1)
+    return add_to_date(start, **{unit: count * direction})
 
 
 def _comparison_shifts(config: dict, span: str) -> list[dict]:
@@ -611,12 +917,16 @@ def _comparison_shifts(config: dict, span: str) -> list[dict]:
 def _comparison_shift(comparison: dict, span: str) -> dict | None:
     """The span one comparison asks for, or nothing when it asks for no
     second span."""
+    unit = _span_unit(span)
     if comparison.get("source") == "last year":
-        return {"unit": "year", "count": -1}
+        # a fiscal start day clamps in a shorter month, so a calendar year back
+        # can land in the period beside the one a year back
+        if unit == "fiscal quarter":
+            return {"unit": unit, "count": -4}
+        return {"unit": "fiscal year" if unit == "fiscal year" else "year", "count": -1}
     if comparison.get("source") != "previous":
         return None
 
-    unit = _span_unit(span)
     return {"unit": unit, "count": -_span_periods(span)} if unit else None
 
 
@@ -641,13 +951,12 @@ def _within(date_column: dict, timespan: dict) -> dict:
 
 
 def _number_measures(config: dict) -> list[dict]:
-    """The measures a Number Chart summarizes: its readings, their targets, and
-    what they are compared with.
+    """The measures a Number Chart summarizes: its readings and their targets.
 
-    A target or a comparison read off a measure is a column of the card's own
-    result, so the summarize has to include it even though no card is plotted
-    behind it. Two readings measured against the same measure share one column,
-    which is why the list is deduped by name. `_measure_name_errors` is what
+    A target read off a measure is a column of the card's own result, so the
+    summarize has to include it even though no card is plotted behind it. Two
+    readings measured against the same measure share one column, which is why
+    the list is deduped by name. `_measure_name_errors` is what
     guarantees a shared name means a shared measure.
     """
     measures = []
@@ -662,20 +971,20 @@ def _number_measures(config: dict) -> list[dict]:
 
 def _all_number_measures(config: dict):
     """Every measure the card's config names, duplicates included: the readings
-    first, then each reading's target and comparison."""
+    first, then each reading's target. A comparison reads a period, which is a
+    row of the readings and no measure of its own."""
     yield from _named_measures(config.get("number_columns"))
     for options in config.get("number_column_options") or []:
-        for slot in ("target", "comparison"):
-            measure = ((options or {}).get(slot) or {}).get("measure") or {}
-            if measure.get("measure_name"):
-                yield measure
+        measure = ((options or {}).get("target") or {}).get("measure") or {}
+        if measure.get("measure_name"):
+            yield measure
 
 
 def _measure_name_errors(config: dict) -> list[str]:
     """The names that name two different measures on one card, empty when none do.
 
     A name is a column of the card's one result, and the card reads every
-    reading, target and comparison back by name. Two measures under one name
+    reading and target back by name. Two measures under one name
     collapse to one column, so every card that named the other one silently
     reads a number it never asked for.
     """
@@ -694,7 +1003,7 @@ def _measure_name_errors(config: dict) -> list[str]:
 def _computation(measure: dict) -> str:
     """What a measure computes, minus how it is displayed.
 
-    A comparison picked to match a reading names the same fold without keeping
+    A target picked to match a reading names the same fold without keeping
     the reading's display options, and the two are still one column.
     """
     keys = ("expression", "column_name", "aggregation")
@@ -977,6 +1286,7 @@ def normalize_number_shapes(config: dict) -> bool:
                 moved = True
 
         moved = _normalize_comparison(beside) or moved
+        moved = _comparison_to_target(beside) or moved
 
     if len(options) > len(columns):
         # an option outlives the reading it sits beside, and derivation reads the
@@ -1033,6 +1343,62 @@ def _normalize_comparison(options: dict) -> bool:
     year_back = shift.get("unit") in ("year", "fiscal year") and shift.get("count") == -1
     comparison["source"] = "last year" if year_back else "previous"
     return True
+
+
+def _comparison_to_target(options: dict) -> bool:
+    """A comparison with a fixed number or a Measure, moved to where it belongs.
+
+    A comparison reads a period, and a fixed number or a Measure is a target.
+    Without a target of its own, the reading takes the number as its target and
+    prints the gap the comparison printed, under the caption it had. A reading
+    that already aims at the same number was using the comparison to print its
+    gap to the target, so the target takes over that gap and caption. A reading
+    that aims at a different target keeps it, and its comparison is dropped: a
+    card that wants a target and a second fixed number is two cards. A
+    comparison naming no number printed nothing, so it goes too.
+    """
+    comparison = options.get("comparison")
+    if not isinstance(comparison, dict) or comparison.get("source") not in ("constant", "measure"):
+        return False
+
+    del options["comparison"]
+    against = named_number(comparison)
+    if not against:
+        return True
+
+    target = options.get("target")
+    if named_number(target) and not _same_number(named_number(target), against):
+        return True
+
+    target = dict(target) if named_number(target) else dict(against)
+    target["gap"] = "delta" if comparison.get("show") == "delta" else "change"
+    if comparison.get("label"):
+        target["label"] = comparison["label"]
+    options["target"] = target
+    return True
+
+
+def _same_number(one: dict, other: dict) -> bool:
+    """Whether two named numbers are the same value, or Measures that compute
+    the same fold."""
+    if "value" in one or "value" in other:
+        return one.get("value") == other.get("value")
+    return _computation(one["measure"]) == _computation(other["measure"])
+
+
+def named_number(against) -> dict:
+    """The fixed number or the Measure a target or a comparison names, as a
+    target holds it, or nothing when it names neither. A Measure with no name
+    is one whose column the author has not picked yet."""
+    if not isinstance(against, dict):
+        return {}
+    value = against.get("value")
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return {"value": value}
+    measure = against.get("measure")
+    if isinstance(measure, dict) and measure.get("measure_name"):
+        return {"measure": measure}
+    return {}
 
 
 def _measured_against(options: dict, flag) -> dict:
@@ -1194,6 +1560,18 @@ def _name_dimensions(config: dict) -> None:
     for dimension in _config_dimensions(config):
         if not dimension.get("dimension_name") and dimension.get("column_name"):
             dimension["dimension_name"] = dimension["column_name"]
+
+
+def number_readings(config: dict | None) -> list[str]:
+    """The ids of the readings a Number chart states, in its order, as a cell
+    names them and `numberReadings` in `charts/adapter/number.ts` reads them.
+    One saved without an id goes by its Measure's name, the id
+    `_identify_readings` gives it. Two under one id are one reading."""
+    columns = (config or {}).get("number_columns")
+    if not isinstance(columns, list):
+        return []
+    ids = (c.get("id") or c["measure_name"] for c in columns if isinstance(c, dict) and c.get("measure_name"))
+    return list(dict.fromkeys(ids))
 
 
 def _identify_readings(config: dict) -> None:
@@ -1399,7 +1777,7 @@ def _as_number(value):
         number = float(value)
     except (TypeError, ValueError):
         return None  # nosemgrep - a value that does not convert names no number
-    if number != number or number in (float("inf"), float("-inf")):
+    if not math.isfinite(number):
         return None
     return int(number) if number.is_integer() else number
 

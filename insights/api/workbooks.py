@@ -4,6 +4,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
+from insights import standard
 from insights.api.list_filters import (
     get_content_filters,
     get_last_opened,
@@ -13,9 +14,9 @@ from insights.api.list_filters import (
     match_records,
 )
 from insights.decorators import insights_whitelist
-from insights.permissions import validate_shareable_users
+from insights.permissions import user_ids_of, validate_shareable_users
 from insights.telemetry import capture_share_granted
-from insights.utils import DocShare
+from insights.utils import DocShare, full_names, json_text
 
 # Filters the list's filter control declares beyond the workbook's own columns
 WORKBOOK_FILTERS = {
@@ -66,11 +67,51 @@ def get_workbooks(
 
     data_sources = _workbook_data_sources(workbook_names)
     last_opened = get_last_opened("Insights Workbook", workbook_names)
+    apps = standard.shipping_apps(workbook_names)
+    roles = _dashboard_roles(workbook_names)
+    owner_names = full_names({workbook["owner"] for workbook in workbooks})
     for workbook in workbooks:
+        workbook["owner_name"] = owner_names.get(workbook["owner"]) or workbook["owner"]
         workbook["data_sources"] = data_sources.get(workbook["name"], [])
         workbook["last_opened"] = last_opened.get(workbook["name"])
+        app = apps.get(workbook["name"])
+        workbook["shipped_by"] = app and standard.app_title(app)
+        workbook["shipped_by_logo"] = app and standard.app_logo_url(app)
+        workbook["visible_to_roles"] = roles.get(workbook["name"], [])
 
     return workbooks
+
+
+def _dashboard_roles(workbooks: list[str]) -> dict[str, list[str]]:
+    """The roles the dashboards of each workbook show to.
+
+    An app shares its workbook through these, not through the workbook's shares.
+    A dashboard keeps its roles when its visibility moves off Roles, and they
+    then show it to nobody.
+    """
+    if not workbooks:
+        return {}
+    Dashboard = frappe.qb.DocType("Insights Dashboard v3")
+    HasRole = frappe.qb.DocType("Has Role")
+    rows = (
+        frappe.qb.from_(HasRole)
+        .join(Dashboard)
+        .on(HasRole.parent == Dashboard.name)
+        .select(Dashboard.workbook, HasRole.role)
+        .where(
+            (HasRole.parenttype == "Insights Dashboard v3")
+            & (HasRole.parentfield == "visible_to_roles")
+            & (Dashboard.visibility == "Roles")
+            & Dashboard.workbook.isin(workbooks)
+        )
+        .distinct()
+        .orderby(HasRole.role)
+        .run(as_dict=True)
+    )
+    roles: dict[str, list[str]] = {}
+    for row in rows:
+        roles.setdefault(row.workbook, []).append(row.role)
+    return roles
 
 
 def _workbook_data_sources(names: list[str]) -> dict[str, list[str]]:
@@ -79,7 +120,7 @@ def _workbook_data_sources(names: list[str]) -> dict[str, list[str]]:
     for query in frappe.get_all(
         "Insights Query v3", filters={"workbook": ["in", names]}, fields=["workbook", "operations"]
     ):
-        for source in re.findall(r'"data_source": "([^"]+)"', query.operations or ""):
+        for source in re.findall(r'"data_source": "([^"]+)"', json_text(query.operations)):
             sources = counts.setdefault(query.workbook, {})
             sources[source] = sources.get(source, 0) + 1
     return {name: sorted(sources, key=sources.get, reverse=True) for name, sources in counts.items()}
@@ -125,6 +166,7 @@ def get_share_permissions(workbook_name: str):
             DocShare.read,
             DocShare.write,
             DocShare.share,
+            User.email,
             User.full_name,
             User.user_image,
         )
@@ -134,10 +176,11 @@ def get_share_permissions(workbook_name: str):
         .run(as_dict=True)
     )
     owner = frappe.db.get_value("Insights Workbook", workbook_name, "owner")
-    owner_info = frappe.db.get_value("User", owner, ["full_name", "user_image"], as_dict=True) or {}
+    owner_info = frappe.db.get_value("User", owner, ["email", "full_name", "user_image"], as_dict=True) or {}
     user_permissions.append(
         {
             "user": owner,
+            "email": owner_info.get("email"),
             "full_name": owner_info.get("full_name"),
             "user_image": owner_info.get("user_image"),
             "read": 1,
@@ -181,7 +224,11 @@ def update_share_permissions(
         fields=["name", "user", "everyone", "read", "write"],
     )
 
-    allowed_users = {permission["user"] for permission in user_permissions}
+    user_ids = user_ids_of(
+        [permission["user"] for permission in user_permissions],
+        holders={share.user for share in existing_shares}
+        | {frappe.db.get_value("Insights Workbook", workbook_name, "owner")},
+    )
     # The dialog posts back every share it showed, so validate only a new
     # person or a raised access level. Otherwise a kept share with someone who
     # has left Insights would block every later save. A removed person keeps a
@@ -189,11 +236,17 @@ def update_share_permissions(
     held = {share.user: access_level(share) for share in existing_shares if share.user}
     validate_shareable_users(
         {
-            permission["user"]
+            permission["user"]: user_ids[permission["user"]]
             for permission in user_permissions
-            if access_level(permission) > held.get(permission["user"], 0)
+            if access_level(permission) > (held.get(user_ids[permission["user"]]) or 0)
         }
     )
+    user_permissions = [
+        {**permission, "user": user_ids[permission["user"]]}
+        for permission in user_permissions
+        if user_ids[permission["user"]]
+    ]
+    allowed_users = {permission["user"] for permission in user_permissions}
     for share in existing_shares:
         if share.user and share.user not in allowed_users:
             frappe.delete_doc("DocShare", share.name, ignore_permissions=True)
@@ -403,5 +456,3 @@ def update_sort_orders(workbook: str, items: list):
             values["folder"] = folder
 
         frappe.db.set_value(doctype, item["name"], values, update_modified=False)
-
-    frappe.db.commit()

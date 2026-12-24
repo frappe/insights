@@ -6,7 +6,7 @@ import ResultPane from '../../components/result_pane/ResultPane.vue'
 import QueryDataTable from '../../query/components/QueryDataTable.vue'
 import type { QueryResultColumn, QueryResultRow } from '../../types/query.types'
 import { recordUrl } from '../record_link'
-import type { DrillLevel, DrillLevelData, DrillSubject } from './drill_stack'
+import { columnLabel, type DrillLevel, type DrillLevelData, type DrillSubject } from './drill_stack'
 import { makeDrillRows } from './rows_view'
 
 const props = defineProps<{
@@ -41,7 +41,11 @@ function recordLink(column: QueryResultColumn, row: QueryResultRow) {
 
 <template>
 	<div class="flex h-full w-full overflow-hidden">
-		<ResultPane :query="rows" :find-target="props.findTarget">
+		<!-- The grid's sticky header and index cells fill with the page's
+		     surfaces, but the dialog is a raised surface, lighter in dark mode.
+		     Without a page surface of its own, the header melts into the dialog
+		     and the index column shows as a darker stripe. -->
+		<ResultPane class="bg-surface-base" :query="rows" :find-target="props.findTarget">
 			<template #grid="{ rows: page, currentPage, pageSize }">
 				<!-- no drill from here: the stack led the reader to these rows, and a
 				     drill started inside it would nest a second stack -->
@@ -52,6 +56,7 @@ function recordLink(column: QueryResultColumn, row: QueryResultRow) {
 					:page-size="pageSize"
 					:enable-sort="true"
 					:get-cell-link="links ? recordLink : undefined"
+					:column-label="columnLabel"
 				/>
 			</template>
 		</ResultPane>

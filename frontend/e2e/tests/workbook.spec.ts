@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from '../fixtures'
 import { INSIGHTS_PATH, VIEWER_EMAIL } from '../helpers/auth'
-import { deleteWorkbook } from '../helpers/insights'
+import { createQuery, deleteWorkbook } from '../helpers/insights'
 
 /**
  * locator: the workbook navbar has no landmark role, and its title is a
@@ -108,9 +108,10 @@ test.describe('workbook', () => {
 			new RegExp(`/workbook/${workbook.name}/dashboard/${dashboard.name}$`),
 		)
 		// The dashboard renders the chart narrower, and echarts drops the category
-		// labels that no longer fit. The value axis still runs to a 1,800 tick,
-		// because 1,778 of the 2,000 orders are delivered.
-		await expect(rendered.getByText('1,800')).toBeVisible()
+		// labels that no longer fit. The value axis still shows a thousands tick,
+		// because 1,778 of the 2,000 orders are delivered. It hides the ticks that
+		// overlap too, and which of 1.2K to 1.8K stays depends on the font.
+		await expect(rendered.filter({ has: page.getByText(/^1\.\dK$/) })).toBeVisible()
 		await expect(page.getByRole('button', { name: 'Refresh' })).toBeVisible()
 
 		// A title edits in place and is mirrored onto the workbook, so the
@@ -197,8 +198,9 @@ test.describe('workbook', () => {
 	})
 
 	// @feature workbook.folders
-	test('a user creates a folder and moves a query into it', async ({
+	test('a user moves a query into a folder, and the folder opens when the query is opened', async ({
 		page,
+		adminApi,
 		demoDataSource,
 		workbookWithQuery,
 	}) => {
@@ -220,9 +222,22 @@ test.describe('workbook', () => {
 		await folder.click()
 		await expect(item).toBeVisible()
 
+		const other = await createQuery(adminApi, {
+			workbook: workbook.name,
+			dataSource: demoDataSource,
+		})
+
+		// The query is open, so its folder opens with the page.
 		await page.reload()
-		await expect(folder).toBeVisible()
+		await expect(item).toBeVisible()
+		await folder.click()
 		await expect(item).toBeHidden()
+
+		// Returning to the query without a reload opens its folder too.
+		await page.getByRole('link', { name: other.title }).click()
+		await expect(item).toBeHidden()
+		await page.goBack()
+		await expect(item).toBeVisible()
 	})
 
 	// @feature permissions.share-workbook-user

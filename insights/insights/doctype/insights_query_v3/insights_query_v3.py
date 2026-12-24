@@ -7,6 +7,7 @@ from io import BytesIO
 
 import frappe
 import ibis
+import pandas as pd
 import sqlglot
 import sqlglot.expressions as sqlglot_exp
 import sqlparse
@@ -15,8 +16,10 @@ from frappe.utils.password import delete_all_passwords_for
 from ibis import _
 
 from insights import standard
+from insights.compat import ServiceUnavailableError
 from insights.decorators import insights_whitelist
-from insights.exceptions import QueryRefused, UnknownColumn
+from insights.exceptions import QueryCancelled, QueryRefused, UnknownColumn
+from insights.insights.doctype.insights_data_source_v3.ibis.functions import _apply_granularity
 from insights.insights.doctype.insights_data_source_v3.ibis_utils import (
     CircularQueryReferenceError,
     IbisQueryBuilder,
@@ -40,11 +43,14 @@ from insights.not_permitted import answers_refusal
 from insights.utils import (
     as_text,
     deep_convert_dict_to_dict,
-    get_currency_symbols,
+    get_currencies,
+    log_failed_execution,
     refuse_delete_while_linked,
 )
 
 MAX_PROFILE_VALUES = 1_000
+
+PERIOD_GRAINS = ("year", "fiscal_year", "quarter", "fiscal_quarter", "month")
 
 
 class InsightsQueryv3(Document):
@@ -84,6 +90,7 @@ class InsightsQueryv3(Document):
 
         d = super().as_dict(*args, **kwargs)
         d.read_only = not can_write(self)
+        d.owner_name = self.owner and frappe.utils.get_fullname(self.owner)
         return d
 
     def before_rename(self, old_name, new_name, merge=False):
@@ -94,8 +101,9 @@ class InsightsQueryv3(Document):
 
     def on_trash(self):
         standard.guard_member(self)
-        if not self.flags.force_delete:
+        if not (self.flags.force_delete or standard.deleted_with_workbook(self)):
             refuse_delete_while_linked(self, taken=("Insights Alert", "Insights Query Reference"))
+            self.refuse_delete_while_an_alert_message_reads_it()
 
         for alert in frappe.get_all("Insights Alert", filters={"query": self.name}, pluck="name"):
             frappe.delete_doc("Insights Alert", alert, force=True, ignore_permissions=True)
@@ -107,6 +115,20 @@ class InsightsQueryv3(Document):
         # Clean up empty folders
         if self.folder:
             self.cleanup_empty_folder(self.folder)
+
+    def refuse_delete_while_an_alert_message_reads_it(self):
+        """An alert whose message reads this query would fail every send.
+        Frappe reports the row as its alert, which `on_trash` deletes only when
+        this is the alert's own query, so the link check above lets it pass."""
+        from frappe.model.delete_doc import raise_link_exists_exception
+
+        for alert in frappe.get_all(
+            "Insights Alert Query",
+            filters={"query": self.name, "parenttype": "Insights Alert"},
+            pluck="parent",
+        ):
+            if frappe.db.get_value("Insights Alert", alert, "query") != self.name:
+                raise_link_exists_exception(self, "Insights Alert", alert)
 
     def after_delete(self):
         standard.export_member(self)
@@ -160,13 +182,7 @@ class InsightsQueryv3(Document):
         if before:
             kept = {variable.name for variable in self.variables}
             delete_variable_secrets([variable for variable in before.variables if variable.name not in kept])
-        frappe.enqueue(
-            sync_query_references,
-            query_name=self.name,
-            operations=self.operations,
-            enqueue_after_commit=True,
-            now=bool(frappe.flags.in_test),
-        )
+        sync_query_references(self.name, self.operations)
 
     def cleanup_empty_folder(self, folder_name):
         """Delete folder if it has no queries or charts"""
@@ -189,7 +205,7 @@ class InsightsQueryv3(Document):
         """Collect all leaf table references from this query and its transitive dependencies.
 
         Which tables a query reads is a forward question, so each row answers its
-        own. The edge table lags every write, and this runs right after a save.
+        own.
         """
         return source_tables(self.name, self.operations)
 
@@ -222,7 +238,7 @@ class InsightsQueryv3(Document):
         builder.force = force
         builder.import_if_not_exists = import_if_not_exists
         if builder.build() is None:
-            frappe.throw("Failed to build query", QueryRefused)
+            frappe.throw(frappe._("Failed to build query"), QueryRefused)
 
         return builder
 
@@ -269,6 +285,11 @@ class InsightsQueryv3(Document):
         """
         from insights.telemetry import caller, capture, error_kind
 
+        if isinstance(exc, ServiceUnavailableError | QueryCancelled):
+            # the server was too busy to start the run, and the client retries
+            # it, or the reader left and asked it to stop
+            return
+
         with suppress(Exception):  # nosemgrep - telemetry never fails the run it reports on
             capture(
                 "query_failed",
@@ -288,6 +309,7 @@ class InsightsQueryv3(Document):
         page: int = 1,
         page_size: int = 100,
         import_if_not_exists: bool = True,
+        include_sql: bool = True,
     ):
         """Run this query and answer with its rows.
 
@@ -298,10 +320,20 @@ class InsightsQueryv3(Document):
         A Data Store run of a table not stored yet reads an empty table and
         queues its import. Without `import_if_not_exists` it raises
         `TableNotStored` instead.
+
+        `sql` is the compiled query the builder shows. A deep pipeline takes as
+        long to compile as to run, so a caller that never shows it passes
+        `include_sql=False` and the answer has no `sql`.
         """
         try:
             return self._run(
-                active_operation_idx, adhoc_filters, force, page, page_size, import_if_not_exists
+                active_operation_idx,
+                adhoc_filters,
+                force,
+                page,
+                page_size,
+                import_if_not_exists,
+                include_sql,
             )
         except Exception as e:
             self.capture_failure(e)
@@ -315,8 +347,15 @@ class InsightsQueryv3(Document):
         page: int = 1,
         page_size: int = 100,
         import_if_not_exists: bool = True,
+        include_sql: bool = True,
     ):
-        with set_adhoc_filters(adhoc_filters):
+        # a Data Store read a writer refuses is refused here, when the build opens the store
+        with (
+            set_adhoc_filters(adhoc_filters),
+            log_failed_execution(
+                query_name=self.execution_reference, data_store=not self.use_live_connection
+            ),
+        ):
             ibis_query = self.build(
                 active_operation_idx, force=force, import_if_not_exists=import_if_not_exists
             )
@@ -345,10 +384,10 @@ class InsightsQueryv3(Document):
                     break
 
         return {
-            "sql": ibis.to_sql(ibis_query),
+            **({"sql": ibis.to_sql(ibis_query)} if include_sql else {}),
             "columns": columns,
             "rows": results,
-            "currency_symbols": get_currency_symbols(codes),
+            "currency_symbols": get_currencies(codes),
             "time_taken": time_taken,
             "is_aggregated_sql": _sql_has_group_by(sql) if sql else False,
         }
@@ -467,11 +506,12 @@ class InsightsQueryv3(Document):
         search_term: str | None = None,
         limit: int = 20,
         adhoc_filters: dict | None = None,
+        granularity: str | None = None,
     ):
         """The Builder's endpoint for `distinct_column_values`, checked like
         `get_count`. It answers a refusal as a View's picker does."""
         return self.distinct_column_values(
-            column_name, active_operation_idx, search_term, limit, adhoc_filters
+            column_name, active_operation_idx, search_term, limit, adhoc_filters, granularity
         )
 
     def distinct_column_values(
@@ -481,24 +521,93 @@ class InsightsQueryv3(Document):
         search_term: str | None = None,
         limit: int = 20,
         adhoc_filters: dict | None = None,
+        granularity: str | None = None,
+        cache_expiry: int | None = None,
     ):
+        """The values a picker lists for `column_name`. With `granularity`, the
+        periods it has rows in instead, as each period's first day, newest first.
+        A date picker lists those and labels them itself, so `search_term` does
+        not narrow them, and `limit` is lifted to 500, so a long year list never
+        offers a year whose quarters were cut off."""
         with set_adhoc_filters(adhoc_filters):
             builder = self.get_builder(active_operation_idx)
         column_name = builder.get_column(column_name).get_name()
 
-        values_query = (
-            builder.query.select(column_name)
-            .filter(_[column_name].notnull() if not search_term else _[column_name].ilike(f"%{search_term}%"))
-            .distinct()
-            .head(limit)
-        )
+        if granularity:
+            if granularity not in PERIOD_GRAINS:
+                frappe.throw(
+                    frappe._("A date filter lists periods by {0}, not {1}").format(
+                        ", ".join(PERIOD_GRAINS), granularity
+                    ),
+                    QueryRefused,
+                )
+            if not (
+                builder.query[column_name].type().is_date()
+                or builder.query[column_name].type().is_timestamp()
+            ):
+                frappe.throw(frappe._("Only a Date or Datetime column has periods"), QueryRefused)
+            # far fewer distinct days than rows to move to their period
+            days = builder.query.select(column_name).filter(_[column_name].notnull()).distinct()
+            values_query = (
+                days.select(_apply_granularity(days[column_name], granularity))
+                .distinct()
+                .order_by(ibis.desc(column_name))
+                .head(max(limit, 500))
+            )
+        else:
+            values_query = _searched_values(builder.query, column_name, search_term).head(limit)
         result, _time_taken = execute_ibis_query(
             values_query,
-            cache_expiry=24 * 60 * 60,
+            # periods follow new rows as charts do, other values change rarely
+            cache_expiry=cache_expiry or (60 * 10 if granularity else 24 * 60 * 60),
             reference_doctype=self.doctype,
             reference_name=self.name,
         )
         return result[column_name].tolist()
+
+    def column_value_states(
+        self,
+        column_name: str,
+        search_term: str | None = None,
+        limit: int = 20,
+        adhoc_filters: dict | None = None,
+    ) -> list[dict]:
+        """Every value of `column_name`, each `possible` when `adhoc_filters`
+        leave rows for it and `excluded` when they leave none.
+
+        Possible values come first, so an excluded one never pushes a possible
+        one out of the list. They are the list `distinct_column_values` gives
+        under the filters. Only when that list leaves room are the rest looked
+        up, without the filters and outside the values already listed. One
+        query that tests every value against the filtered ones makes the
+        database collect the column's whole distinct set before it can cut the
+        list: 14 to 28 s against under 0.3 s for these two, on a million rows
+        with 200,000 values."""
+        # under other filters a value's state follows the rows, as periods do
+        possible = self.distinct_column_values(
+            column_name,
+            search_term=search_term,
+            limit=limit,
+            adhoc_filters=adhoc_filters,
+            cache_expiry=60 * 10 if adhoc_filters else None,
+        )
+        states = [{"value": value, "state": "possible"} for value in possible]
+        if not adhoc_filters or len(possible) >= limit:
+            return states
+
+        builder = self.get_builder()
+        column_name = builder.get_column(column_name).get_name()
+        rest = builder.query
+        if possible:
+            rest = rest.filter(~rest[column_name].isin(possible))
+        excluded_query = _searched_values(rest, column_name, search_term).head(limit - len(possible))
+        result, _time_taken = execute_ibis_query(
+            excluded_query,
+            cache_expiry=60 * 10,
+            reference_doctype=self.doctype,
+            reference_name=self.name,
+        )
+        return states + [{"value": value, "state": "excluded"} for value in result[column_name].tolist()]
 
     @insights_whitelist()
     @answers_refusal(lambda: None)
@@ -655,6 +764,64 @@ class InsightsQueryv3(Document):
         )
         return bool(len(results))
 
+    def execute_for_alert(self, expression, page_size, rows_when_unmet=False):
+        """How many rows there are and whether any meets `expression`, from one
+        aggregate, then the first `page_size` rows if the alert sends.
+
+        An alert used to run the query for the condition, the rows and the
+        count, and a query that takes a minute then outlasts the job's timeout.
+        An alert whose condition is not met now runs it once, and one that
+        sends runs it twice, from one build. Window columns would carry all
+        three in one statement, but they make the database hold every row
+        before the limit: ten times slower over two million rows.
+        """
+        try:
+            builder = self.get_builder(force=True)
+            query = builder.query
+            # As a column, the condition may be anything `filter` took: a row
+            # test, a reduction over the query such as `count() > 10`, or one
+            # over another table, which becomes a subquery. `aggregate` refuses
+            # the last.
+            query_meets = query.mutate(alert_meets=builder.evaluate_expression(expression))
+            summary = query_meets.aggregate(count=_.count(), meets=query_meets["alert_meets"].any())
+            totals, _time_taken = execute_ibis_query(
+                summary,
+                cache=False,
+                reference_doctype=self.doctype,
+                reference_name=self.execution_reference,
+            )
+            count = int(totals["count"].iloc[0])
+            meets = totals["meets"].iloc[0]
+            # no row meets a condition, whatever it says about an empty result
+            condition_met = count > 0 and bool(pd.notna(meets) and meets)
+
+            rows = self.read_rows(query, page_size) if condition_met or rows_when_unmet else []
+        except Exception as e:
+            self.capture_failure(e)
+            raise
+
+        return frappe._dict(count=count, condition_met=condition_met, rows=rows)
+
+    def execute_rows_for_alert(self, page_size):
+        """The first `page_size` rows, in one statement. A query an alert's
+        message reads has no condition to test."""
+        try:
+            return self.read_rows(self.get_builder(force=True).query, page_size)
+        except Exception as e:
+            self.capture_failure(e)
+            raise
+
+    def read_rows(self, query, page_size):
+        """The first `page_size` rows of a built query, read fresh, for an alert."""
+        results, _time_taken = execute_ibis_query(
+            query,
+            page_size=page_size,
+            cache=False,
+            reference_doctype=self.doctype,
+            reference_name=self.execution_reference,
+        )
+        return results.to_dict(orient="records")
+
     @insights_whitelist()
     def export(self):
         from insights.permissions import check_referenced_query_access
@@ -695,8 +862,15 @@ class InsightsQueryv3(Document):
 
     @insights_whitelist()
     def duplicate(self):
-        new_query = frappe.copy_doc(self)
-        new_query.title = f"{self.title} (Copy)"
+        # `self` is built from the request body (`insights.api.run_doc_method`),
+        # so the copy is made from the stored row. `variables` is `no_copy` for
+        # its secrets, but a copy keeps the rows, so the other `no_copy` field
+        # is cleared here instead.
+        stored = frappe.get_doc(self.doctype, self.name)
+        new_query = frappe.copy_doc(stored)
+        new_query.title = f"{stored.title} (Copy)"
+        new_query.kept_for_desk = 0
+        new_query.old_name = None
         new_query.insert()
         return new_query.name
 
@@ -826,6 +1000,15 @@ def imported_queries(query, workbook):
     for name, dependency in ((query.get("dependencies") or {}).get("queries") or {}).items():
         if not already_in_workbook(name, workbook):
             yield from imported_queries(dependency, workbook)
+
+
+def _searched_values(query, column_name: str, search_term: str | None = None):
+    """The distinct values of `column_name` a picker lists, narrowed by `search_term`."""
+    return (
+        query.select(column_name)
+        .filter(_[column_name].notnull() if not search_term else _[column_name].ilike(f"%{search_term}%"))
+        .distinct()
+    )
 
 
 @contextmanager

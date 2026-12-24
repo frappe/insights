@@ -45,7 +45,7 @@ def connect_kwargs(connector, backend, **fields):
         if anchor:
             with open(anchor) as certificate:
                 captured["anchor"] = certificate.read()
-        return Mock()
+        return Mock(**{"con.get_server_info.return_value": "11.8.9-MariaDB"})
 
     with patch(backend, side_effect=record):
         connector(FakeDataSource(**fields))
@@ -53,7 +53,7 @@ def connect_kwargs(connector, backend, **fields):
 
 
 def postgres_kwargs(**fields):
-    return connect_kwargs(get_postgres_connection, "ibis.postgres.connect", **fields)
+    return connect_kwargs(get_postgres_connection, "ibis.backends.postgres.Backend.connect", **fields)
 
 
 def mariadb_kwargs(**fields):

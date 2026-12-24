@@ -13,7 +13,9 @@ type WorkbookItemType = 'query' | 'chart' | 'dashboard'
 
 type WorkbookItem = {
 	isloaded: boolean
-	doc: { name: string; title: string; workbook: string }
+	isdirty: boolean
+	doc: { name: string; title: string; workbook: string; read_only?: boolean }
+	save: () => Promise<any>
 	call: (method: string) => Promise<any>
 }
 
@@ -49,13 +51,32 @@ export function mirrorTitleToWorkbook(item: WorkbookItem, type: WorkbookItemType
 	})
 }
 
-export function duplicateWorkbookItem(item: WorkbookItem, type: 'query' | 'chart') {
+const duplicatedMessage = {
+	query: () => __('Query duplicated'),
+	chart: () => __('Chart duplicated'),
+	dashboard: () => __('Dashboard duplicated'),
+}
+
+export async function duplicateWorkbookItem(item: WorkbookItem, type: WorkbookItemType) {
+	if (!(await saveEdits(item))) return
 	const workbook = useWorkbook(item.doc.workbook)
 	return item
 		.call('duplicate')
 		.then((newName: string) => {
-			toast.success(type === 'chart' ? __('Chart duplicated') : __('Query duplicated'))
+			toast.success(duplicatedMessage[type]())
 			router.push(`/workbook/${item.doc.workbook}/${type}/${newName}`)
 		})
 		.then(workbook.load)
+}
+
+// The server copies the saved item, so an edit still waiting for autosave is
+// saved first. A save already in flight is only waited for, so a second one
+// sends what came after it. Still dirty means the save failed, and the copy
+// would miss the edit. A reader's edits are never saved.
+async function saveEdits(item: WorkbookItem) {
+	if (item.doc.read_only) return true
+	for (let attempt = 0; attempt < 2 && item.isdirty; attempt++) {
+		await item.save()
+	}
+	return !item.isdirty
 }

@@ -1,16 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const calls = vi.hoisted(() => [] as { method: string; args: any }[])
-const answer = vi.hoisted(() => ({ dashboard: {} as any, refuseSave: false }))
+const calls = vi.hoisted(() => [] as { method: string; args: any; options?: any }[])
+const answer = vi.hoisted(() => ({ dashboard: {} as any, refuseSave: false, cardsHang: false }))
 
 vi.mock('frappe-ui', async (importOriginal) => ({
 	...(await importOriginal<object>()),
 	// a refused save shows a toast, which needs a DOM
-	toast: { error: () => {} },
-	call: (method: string, args: any) => {
-		calls.push({ method, args })
+	toast: { error: () => {}, success: () => {} },
+	call: (method: string, args: any, options?: any) => {
+		calls.push({ method, args, options })
+		// a doc method answers its return value with the documents it changed
+		if (method === 'run_doc_method') return Promise.resolve({ message: 'workbook-2', docs: [] })
 		if (method === 'insights.api.view.get_dashboard') {
-			return Promise.resolve(answer.dashboard)
+			return answer.dashboard instanceof Error
+				? Promise.reject(answer.dashboard)
+				: Promise.resolve(answer.dashboard)
 		}
 		if (answer.refuseSave && method === 'frappe.client.set_value') {
 			return Promise.reject(Object.assign(new Error('refused'), { status: 417 }))
@@ -37,6 +41,9 @@ vi.mock('frappe-ui', async (importOriginal) => ({
 				config: '{}',
 			})
 		}
+		if (method === 'insights.api.view.cancel_queries') return Promise.resolve()
+		// the server is still running the card's query
+		if (answer.cardsHang) return new Promise(() => {})
 		// a card's rows come with the chart they were computed from
 		const chart = answer.dashboard.charts.find((chartDoc: any) => chartDoc.name === args.chart)
 		return Promise.resolve({ chart, columns: [], rows: [] })
@@ -47,23 +54,32 @@ vi.mock('frappe-ui', async (importOriginal) => ({
 vi.mock('../router', () => ({ default: {} }))
 
 // stays open until a test confirms it, like the real dialog
-const confirming = vi.hoisted(() => ({ onSuccess: undefined as undefined | (() => any) }))
+const confirming = vi.hoisted(() => ({
+	onSuccess: undefined as undefined | (() => any),
+	primaryActionLabel: undefined as undefined | string,
+}))
 vi.mock('../helpers/confirm_dialog', () => ({
-	confirmDialog: ({ onSuccess }: { onSuccess: () => any }) => (confirming.onSuccess = onSuccess),
+	confirmDialog: (dialog: { onSuccess: () => any; primaryActionLabel?: string }) => {
+		confirming.onSuccess = dialog.onSuccess
+		confirming.primaryActionLabel = dialog.primaryActionLabel
+	},
 }))
 
 // the reader's filter choices persist here between visits
 vi.stubGlobal('document', { cookie: '' })
+const stored = vi.hoisted(() => new Map<string, string>())
 vi.stubGlobal('localStorage', {
-	getItem: () => null,
-	setItem: () => {},
-	removeItem: () => {},
+	getItem: (key: string) => stored.get(key) ?? null,
+	setItem: (key: string, value: string) => stored.set(key, value),
+	removeItem: (key: string) => stored.delete(key),
 })
 
 import useChart from '../charts/chart'
+import { setRouter } from '../helpers/navigation'
 import useDashboard from './dashboard'
-import { nextTick, ref } from 'vue'
-import { useDashboardView, watchFilterDefault } from './view'
+import { effectScope, nextTick, ref } from 'vue'
+import { cardsSettled } from './capture'
+import { cellRulesFor, useDashboardView, watchFilterDefault } from './view'
 
 const layout = { i: '1', x: 0, y: 0, w: 20, h: 8 }
 
@@ -104,10 +120,19 @@ const dashboardCalls = () =>
 
 const dataCalls = () => calls.filter((call) => call.method === 'insights.api.view.get_chart_data')
 
+const cancelled = () =>
+	calls
+		.filter((call) => call.method === 'insights.api.view.cancel_queries')
+		.flatMap((call) => call.args.request_ids)
+
+const requestId = (call: { options?: any }) => call.options.headers['X-Insights-Request-Id']
+
 beforeEach(() => {
 	calls.length = 0
+	stored.clear()
 	answer.dashboard = dashboardAnswer('Bar')
 	answer.refuseSave = false
+	answer.cardsHang = false
 })
 
 // A reader leaves a dashboard and comes back. The SPA route rebuilds the page
@@ -143,6 +168,105 @@ describe('a dashboard opened a second time', () => {
 	})
 })
 
+// The server tells a missing dashboard from one the reader may not read, and
+// says nothing else about the second.
+describe('a dashboard the reader may not open', () => {
+	const refused = (exc_type: string, messages: string[] = []) =>
+		Object.assign(new Error(exc_type), { exc_type, messages })
+
+	// @feature permissions.denied-says-no-access permissions.no-access-names-roles
+	it('says Not Found for a reference that names nothing, and No Access for a refusal', async () => {
+		answer.dashboard = refused('DoesNotExistError')
+		const missing = await opened('missing')
+		answer.dashboard = refused('PermissionError', ["You don't have access to this dashboard"])
+		const denied = await opened('denied')
+		answer.dashboard = refused('SharedWithRoles', ['Shared with Stock User'])
+		const shared = await opened('shared')
+
+		expect([missing.notFound, missing.noAccess, missing.failed]).toEqual([
+			true,
+			undefined,
+			false,
+		])
+		expect([denied.notFound, denied.noAccess, denied.failed]).toEqual([
+			false,
+			{ doctypes: [], sharedWith: undefined },
+			false,
+		])
+		expect(shared.noAccess).toEqual({ doctypes: [], sharedWith: 'Shared with Stock User' })
+		expect(denied.title).toBe('')
+		expect(dataCalls()).toHaveLength(0)
+	})
+
+	// @feature permissions.no-access-when-nothing-is-permitted
+	it('names the doctypes its charts need when the reader may read none of their data', async () => {
+		answer.dashboard = { not_permitted: { doctypes: ['Sales Invoice'] } }
+		const view = await opened('refused-data')
+
+		expect(view.noAccess).toEqual({ doctypes: ['Sales Invoice'] })
+		expect([view.notFound, view.failed, view.items]).toEqual([false, false, []])
+		expect(dataCalls()).toHaveLength(0)
+	})
+})
+
+// A query the server runs for a card nobody sees uses the server for nothing.
+describe('a dashboard the reader leaves while its cards load', () => {
+	// @feature data-store.cancel
+	it('stops their queries, and runs those cards again when the reader comes back', async () => {
+		answer.cardsHang = true
+		const first = effectScope()
+		const second = effectScope()
+		first.run(() => useDashboardView(() => 'leaving', 'dashboards'))
+		second.run(() => useDashboardView(() => 'leaving', 'dashboards'))
+		await settled()
+		const [load] = dataCalls()
+
+		// the page is still shown by its other mount
+		first.stop()
+		await settled()
+		expect(cancelled()).toEqual([])
+		second.stop()
+		await settled()
+		expect(cancelled()).toEqual([requestId(load)])
+
+		answer.cardsHang = false
+		const fetched = dashboardCalls().length
+		const back = await opened('leaving')
+		expect(dataCalls()).toHaveLength(2)
+		// the page the reader left is shown while its cards load, not a loading page
+		expect(back.loading).toBe(false)
+		expect(dashboardCalls()).toHaveLength(fetched)
+	})
+})
+
+// The server's capture of a dashboard waits for the page to say it has drawn,
+// so the image shows no card still loading.
+describe('a dashboard captured as an image', () => {
+	// @feature dashboard.image
+	it('is drawn only once every card has its answer', async () => {
+		answer.cardsHang = true
+		expect(cardsSettled(await opened('captured-loading'))).toBe(false)
+
+		answer.cardsHang = false
+		expect(cardsSettled(await opened('captured'))).toBe(true)
+	})
+})
+
+describe('a filter changed while its cards load', () => {
+	// @feature data-store.cancel dashboard.filter-links
+	it('stops the query the old filter started', async () => {
+		answer.cardsHang = true
+		const view = await opened('refiltered')
+		const [old] = dataCalls()
+
+		view.setFilter('region', { operator: '=', value: 'north' })
+		await settled()
+
+		expect(cancelled()).toEqual([requestId(old)])
+		expect(dataCalls()).toHaveLength(2)
+	})
+})
+
 // A dashboard shipped by an app is read-only. To change it, a site duplicates
 // its workbook.
 describe('a shipped dashboard', () => {
@@ -160,18 +284,26 @@ describe('a shipped dashboard', () => {
 	})
 
 	// @feature standard.duplicate
-	it('duplicates the workbook the server named', async () => {
+	it('duplicates the workbook the server named, once the reader confirms', async () => {
 		answer.dashboard = { ...dashboardAnswer('Bar'), can_copy: true, workbook: 'workbook-1' }
 		const view = await opened('shipped-and-copied')
 
 		view.duplicate!()
 		await settled()
+		// nothing is copied until the reader confirms
+		expect(calls.find((call) => call.method === 'run_doc_method')).toBeUndefined()
+		expect(confirming.primaryActionLabel).toBe('Duplicate')
 
+		const landed: unknown[] = []
+		setRouter({ resolveHref: String, navigate: (to) => landed.push(to) })
+		await confirming.onSuccess!()
 		expect(calls.find((call) => call.method === 'run_doc_method')?.args).toEqual({
 			dt: 'Insights Workbook',
 			dn: 'workbook-1',
 			method: 'duplicate',
 		})
+		// the reader lands on the copy
+		expect(landed).toEqual(['/workbook/workbook-2'])
 	})
 })
 
@@ -193,6 +325,77 @@ describe('a dashboard refreshed', () => {
 		expect(asked[1].args.force).toBe(true)
 		expect(view.chartView('chart-1')?.doc.chart_type).toBe('Line')
 		expect(dashboardCalls()).toHaveLength(2)
+	})
+})
+
+describe('a filter with a default that the reader cleared', () => {
+	// @feature dashboard.filter-clear dashboard.filter-default
+	it('stays cleared when the dashboard is read again', async () => {
+		const withDefault = dashboardAnswer('Bar')
+		Object.assign(withDefault.items[1], { default_operator: '=', default_value: 'north' })
+		answer.dashboard = withDefault
+		const view = await opened('cleared')
+		expect(view.filters).toEqual({ region: { operator: '=', value: 'north' } })
+
+		view.setFilter('region')
+		view.refresh()
+		await settled()
+
+		expect(view.filters).toEqual({})
+	})
+})
+
+describe("an empty card's Reset filters", () => {
+	// @feature charts.reset-filters dashboard.filter-default
+	it("takes the filters back to the board's defaults, and stays hidden while they are there", async () => {
+		const withDefault = dashboardAnswer('Bar')
+		Object.assign(withDefault.items[1], { default_operator: '=', default_value: 'north' })
+		answer.dashboard = withDefault
+		const view = await opened('reset-to-default')
+		expect(view.filtered('chart-1')).toBe(false)
+
+		view.setFilter('region', { operator: '=', value: 'south' })
+		expect(view.filtered('chart-1')).toBe(true)
+		view.resetCardFilters('chart-1')
+		expect(view.filters).toEqual({ region: { operator: '=', value: 'north' } })
+		expect(view.filtered('chart-1')).toBe(false)
+
+		// cleared by hand, the default is back after a reset and after a reload
+		view.setFilter('region')
+		expect(view.filtered('chart-1')).toBe(true)
+		view.resetCardFilters('chart-1')
+		view.refresh()
+		await settled()
+		expect(view.filters).toEqual({ region: { operator: '=', value: 'north' } })
+	})
+})
+
+describe('a filter whose default arrives after the reader moved another filter', () => {
+	// The default may be one the owner adds, or the reader's user default once
+	// it is set. Both reach the View as the item's default.
+	// @feature dashboard.filter-default
+	it('opens with that default', async () => {
+		const twoFilters = dashboardAnswer('Bar')
+		const region = twoFilters.items[1]
+		twoFilters.items.push({
+			type: 'filter',
+			filter_name: 'city',
+			filter_type: 'String',
+			charts: ['chart-1'],
+			layout: { ...layout, i: '3' },
+		})
+		answer.dashboard = twoFilters
+		const view = await opened('default-later')
+		view.setFilter('city', { operator: '=', value: 'pune' })
+
+		Object.assign(region, { default_operator: '=', default_value: 'north' })
+		view.refresh()
+		await settled()
+
+		expect(view.filters).toEqual({
+			region: { operator: '=', value: 'north' },
+			city: { operator: '=', value: 'pune' },
+		})
 	})
 })
 
@@ -323,5 +526,35 @@ describe('an edit session the author discards', () => {
 		} finally {
 			vi.useRealTimers()
 		}
+	})
+})
+
+describe('Number cells in one row', () => {
+	const number = (comparison: boolean) => ({
+		chart_type: 'Number',
+		config: {
+			number_columns: [{ column_name: 'amount', measure_name: 'Amount', aggregation: 'sum' }],
+			number_column_options: [comparison ? { comparison: { source: 'last year' } } : {}],
+		},
+	})
+	const charts: Record<string, any> = {
+		compared: number(true),
+		plain: number(false),
+		below: number(false),
+	}
+	const cell = (chart: string, x: number, y: number) =>
+		({ type: 'chart', chart, layout: { i: chart, x, y, w: 7, h: 4 } }) as any
+
+	// @feature dashboard.cell-height-rule
+	it('take the height of the tallest, so the row ends level', () => {
+		const rules = cellRulesFor(
+			[cell('compared', 0, 3), cell('plain', 7, 3), cell('below', 0, 8)],
+			(chart) => charts[chart],
+		)
+
+		expect(rules.compared.height).toBe(5)
+		expect(rules.plain.height).toBe(5)
+		// a row of its own keeps the height its reading needs
+		expect(rules.below.height).toBe(4)
 	})
 })

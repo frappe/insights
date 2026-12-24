@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import NumberInput from '../components/NumberInput.vue'
+import { formatNumber } from '../helpers'
 import SettingItem from './SettingItem.vue'
 import useSettings from './settings'
 
@@ -8,7 +9,7 @@ settings.load()
 </script>
 
 <template>
-	<div class="flex w-full flex-col gap-6 overflow-y-scroll p-8 px-10">
+	<div class="flex w-full flex-col gap-6 overflow-y-scroll p-8 px-10 max-sm:p-4">
 		<h1 class="text-2xl-semibold">Data Store</h1>
 
 		<SettingItem
@@ -20,7 +21,10 @@ settings.load()
 
 		<SettingItem
 			label="Row Limit"
-			description="Set the maximum number of rows per table that will be imported into the data store. Default is 10,00,000"
+			:description="`Set the maximum number of rows per table that will be imported into the data store. Default is ${formatNumber(
+				1_000_000,
+				0,
+			)}`"
 		>
 			<NumberInput v-model="settings.doc.max_records_to_sync" class="w-28" />
 		</SettingItem>

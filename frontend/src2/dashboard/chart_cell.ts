@@ -13,6 +13,7 @@ import type { Filter } from '../components/filter_picker/filter_picker'
 import type { NumberChartConfig } from '../types/chart.types'
 import type { QueryResultColumn } from '../types/query.types'
 import type { DashboardView, DashboardViewItem } from './view'
+import type { GranularityType } from '../helpers/constants'
 
 export type ChartCellProps = { item: DashboardViewItem; dashboard: DashboardView }
 
@@ -45,15 +46,18 @@ export function useChartCell(props: ChartCellProps) {
 	// The filter uses the card's result columns, because the server applies it
 	// after the chart's summarize. A dimension shows under the chart's label for
 	// it. A measure is a column too, so "count over 5" filters on the total on
-	// screen.
+	// screen. A dimension with a date grain is the exception: the server applies
+	// its filter to the source column before the summarize, so a date range
+	// finds the rows inside a bucket.
 	const columns = computed<QueryResultColumn[]>(() => {
 		if (!isTable.value) return []
 		return read.value?.result.columns || []
 	})
 
-	// "Reset filters" clears the dashboard filters that apply to this card and the
-	// reader's card filter. It shows only when there is something to clear, so an
-	// empty card with no filters says only that it is empty.
+	// "Reset filters" takes the dashboard filters that apply to this card back to
+	// their defaults, and clears the reader's card filter. It shows only when there
+	// is something to reset, so an empty card at its defaults says only that it is
+	// empty.
 	const filtered = computed(() =>
 		Boolean(props.item.chart && props.dashboard.filtered(props.item.chart)),
 	)
@@ -73,10 +77,10 @@ export function useChartCell(props: ChartCellProps) {
 	// The chart's config maps a dimension to its source column. A measure has no
 	// source column, but its number operators need no value list.
 	function valuesProvider(column: QueryResultColumn) {
-		return (search: string) => {
+		return (search: string, granularity?: GranularityType) => {
 			const chart_name = props.item.chart
 			if (!chart_name) return Promise.resolve([])
-			return props.dashboard.cardValues(chart_name, column.name, search)
+			return props.dashboard.cardValues(chart_name, column.name, search, granularity)
 		}
 	}
 

@@ -18,7 +18,7 @@ import insights
 from insights import not_permitted, user_permissions
 from insights.exceptions import TableNotStored
 from insights.permission_user import get_permission_user
-from insights.utils import InsightsDataSourcev3
+from insights.utils import InsightsDataSourcev3, json_text
 
 
 class InsightsTablev3(Document):
@@ -70,6 +70,56 @@ class InsightsTablev3(Document):
                 exec_with_return(self.before_import_script, {"table": table})
             except Exception as e:
                 frappe.throw(f"Error executing before import script: {e}")
+
+    def before_save(self):
+        self.drop_full_copy_on_switch_to_incremental()
+        self.check_cursor_is_stored()
+
+    def drop_full_copy_on_switch_to_incremental(self):
+        """An incremental import resumes from the newest stored cursor, so a Full copy
+        capped by the row limit must go, and the first import starts from Sync From.
+
+        Rows an incremental import stored stay: the source may have purged them."""
+        if not self.get_doc_before_save() or not self.has_value_changed("sync_mode"):
+            return
+        if self.sync_mode != "Incremental":
+            return
+
+        from insights.insights.doctype.insights_data_source_v3.data_warehouse import (
+            WarehouseTableImporter,
+        )
+
+        table = insights.warehouse.get_table(self.data_source, self.table)
+        # a running import commits rows read under the old settings after this drop
+        if WarehouseTableImporter(table).import_in_progress():
+            frappe.throw(
+                frappe._("{0} is being imported. Change its sync settings once the import finishes.").format(
+                    frappe.bold(self.table)
+                )
+            )
+
+        table.drop()
+        self.last_sync_bookmark = None
+
+    def check_cursor_is_stored(self):
+        """An incremental import resumes from the newest stored cursor, so a new cursor
+        must be a column of the stored rows."""
+        if not self.get_doc_before_save() or not self.has_value_changed("sync_cursor_column"):
+            return
+        if self.sync_mode != "Incremental":
+            return
+
+        table = insights.warehouse.get_table(self.data_source, self.table)
+        db = insights.warehouse.db
+        if table.warehouse_table_name not in db.list_tables(database=table.schema):
+            return
+
+        if self.sync_cursor_column not in db.table(table.warehouse_table_name, database=table.schema).columns:
+            frappe.throw(
+                frappe._(
+                    "The stored rows of {0} have no column {1}. Clear its stored data to use it as the cursor."
+                ).format(frappe.bold(self.table), frappe.bold(self.sync_cursor_column))
+            )
 
     def _validate_incremental_sync_config(self):
         try:
@@ -150,7 +200,6 @@ class InsightsTablev3(Document):
         from insights.insights.doctype.insights_team.insights_team import (
             apply_table_restrictions,
             check_table_permission,
-            team_grant,
         )
 
         # every table read funnels through here, so this is where the permission user
@@ -164,8 +213,7 @@ class InsightsTablev3(Document):
 
         def readable(t):
             if site_db:
-                granted = team_grant(data_source, table_name, user=user)
-                return apply_user_permissions(t, data_source, table_name, user=user, granted=granted)
+                return apply_user_permissions(t, data_source, table_name, user=user)
             return apply_table_restrictions(t, data_source, table_name, user=user)
 
         ds_type = frappe.db.get_value("Insights Data Source v3", data_source, "type", cache=True)
@@ -217,9 +265,18 @@ class InsightsTablev3(Document):
 
     @frappe.whitelist()
     def get_stats(self):
-        """Return usage and sync statistics for this table."""
+        """Return usage and sync statistics for this table.
+
+        A site table's row count is for admins only: desk may narrow what a
+        reader sees of the table, or deny it.
+        """
+        from insights.insights.doctype.insights_team.insights_team import is_admin
+
         self.check_identity()
-        return get_table_stats(self.data_source, self.table)
+        stats = get_table_stats(self.data_source, self.table)
+        if is_site_db(self.data_source) and not is_admin(frappe.session.user):
+            stats["last_import_rows"] = None
+        return stats
 
 
 def get_table_name(data_source, table):
@@ -289,7 +346,7 @@ def get_stored_columns(
     for table in tables:
         if not table.columns:
             continue
-        if needle and needle not in table.columns.lower():
+        if needle and needle not in json_text(table.columns).lower():
             continue
         if not check_table_permission(table.data_source, table.table, user=user, raise_error=False):
             continue
@@ -315,12 +372,6 @@ def filter_permitted_columns(
     rule has to hold wherever the stored list is read.
     """
     if not is_site_db(data_source):
-        return columns
-
-    from insights.insights.doctype.insights_team.insights_team import team_grant
-
-    # a team grant includes every column
-    if team_grant(data_source, table_name, user=user) is not None:
         return columns
 
     try:
@@ -460,14 +511,11 @@ def is_site_db(data_source: str) -> bool:
     return bool(frappe.db.get_value("Insights Data Source v3", data_source, "is_site_db", cache=True))
 
 
-def apply_user_permissions(t: Table, data_source, table_name, user=None, granted: list[str] | None = None):
-    """The rows and columns of a site table that `user` may read.
+def apply_user_permissions(t: Table, data_source, table_name, user=None):
+    """The rows and columns of a site table that desk lets `user` read.
 
-    Desk permissions or a team grant, whichever allows more, cell by cell. A
-    cell comes back if desk allows its row and its column, or if a grant allows
-    its row. `granted` is the Table Restrictions of the team grant
-    (`team_grant`), or None when no grant covers the table. So a column that
-    desk hides is kept, and it is empty on the rows that only desk allows.
+    A team grant adds nothing and a Table Restriction removes nothing here:
+    on the site database, desk permissions are the only authority.
     """
     user = user or get_permission_user()
 
@@ -475,49 +523,19 @@ def apply_user_permissions(t: Table, data_source, table_name, user=None, granted
         # external databases and uploads have no Frappe permissions to filter by
         return t
 
-    if granted is not None and not granted:
-        return t
-
     table_name = strip_schema_prefix(table_name)
 
-    if granted is None:
-        if table_name != "tabSingles":
-            t = apply_column_permissions(t, table_name, user)
-        desk = desk_rows(t, data_source, table_name, user)
-        if desk is None:
-            # No permission query means the reader may not read the table. The
-            # chart is Not Permitted rather than empty, because "No data" would
-            # read as zero. A list of every single doctype helps nobody.
-            not_permitted.refuse(
-                [] if table_name == "tabSingles" else not_permitted.unreadable_doctypes(table_name, user)
-            )
-        return desk
-
-    from insights.insights.doctype.insights_team.insights_team import restriction_predicate
-
-    # The grant is restricted, so it gives less than the whole table: rows
-    # desk does not allow, and cells of columns desk hides. Where desk allows
-    # rows too, the grant only adds to them, so nothing is recorded as narrowed.
-    by_desk = desk_predicate(t, data_source, table_name, user)
-    if by_desk is None:
-        user_permissions.record_narrowed(user)
-        return t.filter(restriction_predicate(t, granted))
-    if by_desk is not True:
-        t = t.filter(by_desk | restriction_predicate(t, granted))
-
-    if table_name == "tabSingles":
-        return t
-    allowed = get_permitted_columns_for_table(table_name, user)
-    by_team = restriction_predicate(t, granted)
-    blanked = [column for column in t.columns if column not in allowed]
-    if not blanked:
-        return t
-
-    t = t.mutate(
-        **{column: ibis.ifelse(by_team, t[column], ibis.null(t[column].type())) for column in blanked}
-    )
-    user_permissions.record_blanked(user, t.op(), blanked)
-    return t
+    if table_name != "tabSingles":
+        t = apply_column_permissions(t, table_name, user)
+    desk = desk_rows(t, data_source, table_name, user)
+    if desk is None:
+        # No permission query means the reader may not read the table. The
+        # chart is Not Permitted rather than empty, because "No data" would
+        # read as zero. A list of every single doctype helps nobody.
+        not_permitted.refuse(
+            [] if table_name == "tabSingles" else not_permitted.unreadable_doctypes(table_name, user)
+        )
+    return desk
 
 
 def desk_rows(t: Table, data_source, table_name, user) -> Table | None:
@@ -533,9 +551,13 @@ def desk_predicate(t: Table, data_source, table_name, user):
         allowed_single_doctypes = set(single_doctypes) & readable_doctypes(user)
         if not allowed_single_doctypes:
             return None
-        if len(allowed_single_doctypes) == len(single_doctypes):
-            return True
-        return t.doctype.isin(allowed_single_doctypes)
+        # a single's fields are its rows here, so a field desk holds back is a row to drop
+        permitted_fields = [
+            f"{doctype}.{field}"
+            for doctype in allowed_single_doctypes
+            for field in get_permitted_columns_for_table(f"tab{doctype}", user)
+        ]
+        return t.doctype.concat(".", t.field).isin(permitted_fields)
 
     permission_query = get_permission_query_for_table(table_name, user)
     if not permission_query:
@@ -579,8 +601,9 @@ def desk_readable_tables(user: str) -> set[str]:
 
     A readable doctype's table, a child table of one, and `tabSingles` when any
     single doctype is readable. These are the tables `apply_user_permissions` allows.
+    A share lets its user read the doctype's table, as `desk_reads_table` says.
     """
-    readable = readable_doctypes(user)
+    readable = readable_doctypes(user) | set(frappe.share.get_shared_doctypes(user))
     children = {
         *frappe.get_all(
             "DocField",
@@ -633,8 +656,9 @@ def apply_column_permissions(t: Table, table_name, user=None):
     allowed = get_permitted_columns_for_table(table_name, user)
     cols = [c for c in t.columns if c in allowed]
     # No permitted column means the reader may not read the table. The row check
-    # below refuses that, and ibis rejects an empty column list anyway.
-    if not cols:
+    # below refuses that, and ibis rejects an empty column list anyway. With every
+    # column permitted, the table itself is the binding, so native SQL can read it as written.
+    if not cols or len(cols) == len(t.columns):
         return t
 
     doctype = table_name.removeprefix("tab")
@@ -649,11 +673,17 @@ def permitted_names(t: Table, data_source, table_name, permission_query):
         # `t` is on DuckDB but the permission query must run against the live site-db (a
         # different backend), so execute it separately and materialize the permitted names.
         db = InsightsDataSourcev3.get_doc(data_source)._get_ibis_backend()
-        return ibis.memtable(db.sql(permission_query).select("name"))
+        names = ibis.memtable(db.sql(permission_query).select("name"))
+    else:
+        # Same backend: keep it lazy so it compiles to a single SQL statement (a
+        # subquery) — no extra DB round trip.
+        names = t.sql(permission_query).select("name")
 
-    # Same backend: keep it lazy so it compiles to a single SQL statement (a
-    # subquery) — no extra DB round trip.
-    return t.sql(permission_query).select("name")
+    if t.name.type().is_uuid():
+        # a MariaDB uuid `name` is uuid on `t` but binary on the raw query, and ibis
+        # refuses to compare the two
+        names = names.select(name=names.name.cast("string").cast(t.name.type()))
+    return names
 
 
 def get_permitted_columns_for_table(table_name, user=None) -> set[str]:
@@ -667,11 +697,18 @@ def get_permitted_columns_for_table(table_name, user=None) -> set[str]:
 
     doctype = table_name.removeprefix("tab")
     meta = frappe.get_meta(doctype)
+    # Frappe stopped counting `_comments` as optional (frappe/frappe#42927): rows written
+    # before it hold the text of the document's comments and emails. A reader who may read
+    # Comment reads it; a share of one comment does not open the column on every doctype.
+    meta_columns = {*optional_fields}
+    if frappe.has_permission("Comment", "read", user=user, ignore_share_permissions=True):
+        meta_columns.add("_comments")
 
     def permitted(dt, parent=None) -> set[str]:
-        # get_permitted_fields drops optional meta columns (`_assign`, `_comments`, ...)
+        # get_permitted_fields drops optional meta columns (`_assign`, ...)
         # because they aren't in valid_columns; add them back so they survive.
-        return {*get_permitted_fields(doctype=dt, parenttype=parent, user=user), *optional_fields}
+        readable = {*get_permitted_fields(doctype=dt, parenttype=parent, user=user), *meta_columns}
+        return readable - masked_fields(dt, parent, user)
 
     if not meta.istable:
         if not frappe.has_permission(doctype, "read", user=user):
@@ -688,6 +725,21 @@ def get_permitted_columns_for_table(table_name, user=None) -> set[str]:
     for parent in permitted_parents:
         allowed |= permitted(doctype, parent)
     return allowed
+
+
+def masked_fields(doctype, parenttype=None, user=None) -> set[str]:
+    """The fields desk shows `user` masked.
+
+    Desk returns a masked value, and a query would return the raw one, so the
+    column is held back like a permlevel column. `Meta.get_masked_fields`
+    answers for the session user only, and a chart may run as its owner.
+    """
+    user = user or frappe.session.user
+    if user == "Administrator":
+        return set()
+    meta = frappe.get_meta(doctype)
+    unmasked = set(meta.get_permlevel_access("mask", parenttype, user=user))
+    return {df.fieldname for df in meta.fields if df.get("mask") and df.permlevel not in unmasked}
 
 
 def get_permission_query_for_table(table_name, user=None) -> str | None:

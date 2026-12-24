@@ -4,6 +4,7 @@ import { createApp, watchEffect } from 'vue'
 import App from './App.vue'
 import { registerControllers } from './controllers.ts'
 import { registerGlobalComponents } from './globals.ts'
+import { dropShownRejection, wasShown } from './helpers/index.ts'
 import { setRouter } from './helpers/navigation.ts'
 import './index.css'
 import router from './router.ts'
@@ -46,7 +47,10 @@ const stop = watchEffect(() => {
 	}
 })
 
+window.addEventListener('unhandledrejection', dropShownRejection)
+
 app.config.errorHandler = (err, vm, info) => {
+	if (wasShown(err)) return false
 	console.groupCollapsed('Unhandled Error in: ', info)
 	console.error('Context:', vm)
 	console.error('Error:', err)

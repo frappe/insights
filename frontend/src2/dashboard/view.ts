@@ -29,11 +29,14 @@ import {
 	FILTER_TYPE_KINDS,
 	operatorOf,
 	type Filter,
+	type ListedValue,
 } from '../components/filter_picker/filter_picker'
-import { showErrorToast } from '../helpers'
-import type { FilterType } from '../helpers/constants'
+import { confirmDuplicateWorkbook } from '../helpers/duplicate_workbook'
+import type { FilterType, GranularityType } from '../helpers/constants'
 import { navigate } from '../helpers/navigation'
+import { refusalOf, type NotPermitted, type Refusable } from '../not_permitted'
 import { stableStringify } from '../helpers/stable_stringify'
+import { __ } from '../translation'
 import type { NumberChartConfig } from '../types/chart.types'
 import type { FilterOperator, FilterValue } from '../types/query.types'
 import type {
@@ -42,7 +45,7 @@ import type {
 	Layout,
 	WorkbookDashboardItemLayout,
 } from '../types/workbook.types'
-import { readFilters, writeFilters } from './filter_storage'
+import { forgetFilters, readFilters, writeFilters } from './filter_storage'
 import { layoutRank, ROW_HEIGHT, type CellRules } from './grid_placement'
 
 export type DashboardViewItem = WorkbookDashboardItemLayout & {
@@ -112,6 +115,43 @@ export function defaultFilterStates(items: FilterDefaults[]): FilterValues {
 }
 
 /**
+ * Whether a filter's state narrows anything: an operator, and a value where the
+ * operator asks for one. The server applies the same rule in `_filter_is_set`.
+ */
+export function filterNarrows(filter_type: FilterType | undefined, state?: FilterState) {
+	if (!state?.operator || !filter_type) return false
+	const kind = FILTER_TYPE_KINDS[filter_type]
+	const needsValue = operatorOf(kind, state.operator)?.needsValue ?? true
+	return !needsValue || ![undefined, null, ''].includes(state.value as any)
+}
+
+/** The filters among `items` that narrow other than their defaults do. */
+export function filtersOffDefault(
+	items: FilterDefaults[],
+	states: FilterValues,
+	defaults: FilterValues,
+): string[] {
+	return items
+		.filter((item) => item.type === 'filter' && item.filter_name)
+		.filter((item) => {
+			const state = states[item.filter_name!]
+			const narrows = filterNarrows(item.filter_type, state) ? state : null
+			return stableStringify(narrows) !== stableStringify(defaults[item.filter_name!] ?? null)
+		})
+		.map((item) => item.filter_name!)
+}
+
+/** `states` with each named filter back at its default, or unset where it has none. */
+export function withDefaults(states: FilterValues, defaults: FilterValues, names: string[]) {
+	const reset = { ...states }
+	names.forEach((name) => {
+		if (defaults[name]) reset[name] = defaults[name]
+		else delete reset[name]
+	})
+	return reset
+}
+
+/**
  * Call `apply` when a filter's default changes.
  *
  * Do not call it when Refresh replaces the item with an equal one. Applying the
@@ -148,8 +188,9 @@ export const FILTER_ROWS = Math.ceil((FILTER.trigger + FILTER.cellPadding) / ROW
 /**
  * Grid rules for each cell, beyond its stored layout.
  *
- * A Number cell's height follows the card of its reading. The owner sets only
- * the width, and the height follows later config changes. Two Number cells fit
+ * A Number cell's height follows the card of its reading, or the tallest card
+ * in its row. The owner sets only the width, and the height follows later
+ * config changes. Two Number cells fit
  * in one narrow row; every other cell takes a full row. A filter cell has one
  * fixed height and takes its row alone, so no card fills the space beside the
  * filters.
@@ -163,6 +204,8 @@ export function cellRulesFor(
 	chartFor: (chart: string) => { chart_type?: string; config?: object } | undefined | null,
 ): CellRules {
 	const rules: CellRules = {}
+	// Number cells by the row they start on, so a row of them ends level
+	const numberRows = new Map<number, string[]>()
 	for (const item of items) {
 		if (item.type === 'filter') {
 			rules[item.layout.i] = { height: FILTER_ROWS, exclusiveRow: true }
@@ -175,7 +218,13 @@ export function cellRulesFor(
 			height: numberCardRows(chart.config as NumberChartConfig, item.reading),
 			halfWidth: true,
 		}
+		const row = numberRows.get(item.layout.y) || []
+		numberRows.set(item.layout.y, [...row, item.layout.i])
 	}
+	numberRows.forEach((cells) => {
+		const height = Math.max(...cells.map((i) => rules[i].height!))
+		cells.forEach((i) => (rules[i].height = height))
+	})
 	return rules
 }
 
@@ -196,12 +245,18 @@ export type DashboardCellProps = {
  *
  * An action has either `onClick` or `href`, never both. A page that can render
  * a link renders `href` as one; other pages navigate on click. `icon` is the
- * bare lucide name, and each page formats it for its own icon set.
- *
- * The desk island reports the same shape, so a host outside Insights renders
- * its own header from this list.
+ * full `lucide-<name>` class, spelled out where the action is made: Tailwind
+ * emits a `lucide-*` class only where it reads the literal in source.
  */
-export type DashboardAction = { label: string; icon?: string } & (
+export type DashboardAction = ActionShape<`lucide-${string}`>
+
+/**
+ * What the desk island reports, so a host outside Insights renders its own
+ * header from it. `icon` is the bare lucide name, for the host's own icon set.
+ */
+export type HostAction = ActionShape<string>
+
+type ActionShape<Icon extends string> = { label: string; icon?: Icon } & (
 	| { onClick: () => void }
 	| { href: string }
 )
@@ -223,6 +278,8 @@ export type DashboardBuilderActions = {
 	// a chart dragged in from the workbook's sidebar
 	dragOver: (event: DragEvent) => void
 	drop: (event: DragEvent) => void
+	// opens the picker of the workbook's charts
+	pickCharts: () => void
 }
 
 /**
@@ -237,8 +294,12 @@ export type DashboardBuilderActions = {
  */
 export type DashboardView = {
 	loading: boolean
-	// the dashboard is missing, or the reader may not read it. Both are Not Found
+	// the reference names no dashboard
 	notFound: boolean
+	// the reader may not read the dashboard. `sharedWith` is the server's line
+	// naming the roles it is shared with. `doctypes` names what its charts read
+	// when the reader may read the dashboard but none of its charts' data
+	noAccess?: NotPermitted & { sharedWith?: string }
 	// the request failed for another reason, so a retry may succeed
 	failed: boolean
 	name: string
@@ -250,19 +311,29 @@ export type DashboardView = {
 	// filter state, keyed by filter name
 	filters: FilterValues
 	setFilter: (filter_name: string, state?: FilterState) => void
-	// a filter's values, narrowed by the other filters
-	filterValues: (filter_name: string, search_term?: string) => Promise<string[]>
+	// a filter's values, each marked by whether the other filters leave rows
+	// for it; its periods, narrowed by them
+	filterValues: (
+		filter_name: string,
+		search_term?: string,
+		granularity?: GranularityType,
+	) => Promise<Array<string | ListedValue>>
 	// the min and max for a number filter's presets, narrowed the same way
 	filterRange: (filter_name: string) => Promise<[number, number] | undefined>
 	// the filters the reader put on each card
 	cardFilters: Record<string, Filter[]>
 	setCardFilters: (chart: string, filters: Filter[]) => void
-	cardValues: (chart: string, column: string, search_term?: string) => Promise<string[]>
+	cardValues: (
+		chart: string,
+		column: string,
+		search_term?: string,
+		granularity?: GranularityType,
+	) => Promise<string[]>
 	cardRange: (chart: string, column: string) => Promise<[number, number] | undefined>
-	// whether a dashboard filter or a card filter narrows this card, so an empty
-	// card can say why
+	// whether a dashboard filter moved off its default or a card filter narrows
+	// this card, so an empty card can say why
 	filtered: (chart: string) => boolean
-	// clear every filter that `filtered` counts
+	// take every filter that `filtered` counts back to its default
 	resetCardFilters: (chart: string) => void
 	// Keyed by chart, not by cell. Several cells can show one chart (a Number
 	// chart has one cell per reading), and they share one read.
@@ -290,6 +361,9 @@ export type DashboardInBuilder = DashboardView & { builder: DashboardBuilderActi
 type DashboardPage = {
 	view: DashboardView
 	open: () => void
+	// a mount shows the page, and leaves it when it unmounts or shows another
+	enter: () => void
+	leave: () => void
 	// the next mount reloads the dashboard and its cards instead of using this
 	// snapshot
 	forget: () => void
@@ -354,9 +428,15 @@ export function useDashboardView(
 
 	// A page already opened in this tab shows what the reader left. Only Refresh
 	// or a reload replaces it.
+	// A page left by its last mount stops the loads still in flight.
 	watch(
 		() => toValue(reference),
-		() => page().open(),
+		(_, __, onCleanup) => {
+			const shown = page()
+			shown.open()
+			shown.enter()
+			onCleanup(() => shown.leave())
+		},
 		{ immediate: true },
 	)
 
@@ -381,12 +461,14 @@ function makeDashboardPage(
 	const state = reactive({
 		loading: true,
 		notFound: false,
+		noAccess: undefined as DashboardView['noAccess'],
 		failed: false,
 		name: '',
 		title: '',
 		items: [] as DashboardViewItem[],
 		verticalCompact: true,
 		filters: {} as FilterValues,
+		defaults: {} as FilterValues,
 		cardFilters: {} as Record<string, Filter[]>,
 		builderRoute: undefined as string | undefined,
 		// set only when the reader may edit. Chart routes use it
@@ -412,6 +494,8 @@ function makeDashboardPage(
 	// whether a fetch has succeeded, so a mount has something to show
 	let opened = false
 	let pending = false
+	// the last mount left while cards loaded, and their loads were stopped
+	let stopped = false
 
 	// Only the dashboard filters that apply to this chart, so the other filters
 	// leave its request unchanged.
@@ -458,7 +542,12 @@ function makeDashboardPage(
 	 */
 	function openReads(charts: ChartViewDoc[], force: boolean) {
 		const named = new Set(charts.map((doc) => doc.name))
-		;[...reads.keys()].forEach((chart) => named.has(chart) || reads.delete(chart))
+		;[...reads.keys()].forEach((chart) => {
+			if (named.has(chart)) return
+			// nobody will see the rows of a card the layout dropped
+			reads.get(chart)?.cancel()
+			reads.delete(chart)
+		})
 		// The reads belong to this page, because its filters narrow their rows. The
 		// same chart on another dashboard has its own read. `doc` is only a
 		// placeholder for a read with no rows yet. A read that has rows gets the new
@@ -484,7 +573,7 @@ function makeDashboardPage(
 		state.filters = moved
 		// the reader gets back the filters they left. The server stores no
 		// per-user view state
-		writeFilters(state.name, moved)
+		writeFilters(state.name, { [filter_name]: filter ?? null })
 		rerun()
 	}
 
@@ -493,24 +582,34 @@ function makeDashboardPage(
 		reads.get(chart)?.load()
 	}
 
+	function filtersOffDefaultOn(chart: string) {
+		const reaching = state.items.filter((item) => item.charts?.includes(chart))
+		return filtersOffDefault(reaching, state.filters, state.defaults)
+	}
+
 	function filtered(chart: string) {
-		return Boolean(Object.keys(filtersFor(chart)).length || state.cardFilters[chart]?.length)
+		return Boolean(filtersOffDefaultOn(chart).length || state.cardFilters[chart]?.length)
 	}
 
 	function resetCardFilters(chart: string) {
-		const reaching = Object.keys(filtersFor(chart))
-		const kept = { ...state.filters }
-		reaching.forEach((filter_name) => delete kept[filter_name])
+		const moved = filtersOffDefaultOn(chart)
 		const { [chart]: _, ...cardFilters } = state.cardFilters
-		state.filters = kept
+		state.filters = withDefaults(state.filters, state.defaults, moved)
 		state.cardFilters = cardFilters
-		writeFilters(state.name, kept)
+		// forgotten, not stored as the default, so a default the owner changes later applies
+		forgetFilters(state.name, moved)
 		// a dashboard filter applies to other cards too. Each one skips its load if
 		// its request is unchanged
 		rerun()
 	}
 
 	function open() {
+		if (stopped) {
+			stopped = false
+			// the cards whose loads were stopped are stale, and run. The rest skip
+			// their unchanged requests
+			rerun()
+		}
 		if (opened || pending) return
 		fetch(false)
 	}
@@ -526,15 +625,18 @@ function makeDashboardPage(
 		fetchDashboard(reference, surface)
 			.then((doc) => {
 				if (token !== fetches) return
-				opened = true
 				state.notFound = false
 				state.failed = false
+				state.noAccess = doc.not_permitted
+				if (doc.not_permitted) return
+				opened = true
 				state.name = doc.name
 				state.title = doc.title
 				state.items = doc.items
 				state.verticalCompact = doc.vertical_compact_layout
 				// the reader's last choice overrides the owner's defaults
-				state.filters = { ...defaultFilterStates(doc.items), ...readFilters(doc.name) }
+				state.defaults = defaultFilterStates(doc.items)
+				state.filters = readFilters(doc.name, state.defaults)
 				const editable = doc.can_write && doc.workbook
 				state.builderRoute = editable
 					? `/workbook/${doc.workbook}/dashboard/${doc.name}`
@@ -546,8 +648,19 @@ function makeDashboardPage(
 			.catch((error) => {
 				if (token !== fetches) return
 				opened = false
-				state.notFound = error?.exc_type === 'DoesNotExistError'
-				state.failed = !state.notFound
+				const refusal = refusalOf(error)
+				state.notFound = refusal === 'notFound'
+				state.noAccess =
+					refusal === 'noAccess'
+						? {
+								doctypes: [],
+								sharedWith:
+									error.exc_type === 'SharedWithRoles'
+										? error.messages?.at(-1)
+										: undefined,
+						  }
+						: undefined
+				state.failed = !refusal
 			})
 			.finally(() => {
 				if (token !== fetches) return
@@ -559,6 +672,7 @@ function makeDashboardPage(
 	const view = reactive({
 		loading: computed(() => state.loading),
 		notFound: computed(() => state.notFound),
+		noAccess: computed(() => state.noAccess),
 		failed: computed(() => state.failed),
 		name: computed(() => state.name),
 		title: computed(() => state.title),
@@ -569,8 +683,8 @@ function makeDashboardPage(
 		verticalCompact: computed(() => state.verticalCompact),
 		filters: computed(() => state.filters),
 		setFilter,
-		filterValues: (filter_name: string, search_term?: string) =>
-			fetchFilterValues(state.name, filter_name, search_term, state.filters),
+		filterValues: (filter_name: string, search_term?: string, granularity?: GranularityType) =>
+			fetchFilterValues(state.name, filter_name, search_term, state.filters, granularity),
 		filterRange: (filter_name: string) =>
 			call('insights.api.view.get_filter_range', {
 				dashboard: state.name,
@@ -579,12 +693,18 @@ function makeDashboardPage(
 			}),
 		cardFilters: computed(() => state.cardFilters),
 		setCardFilters,
-		cardValues: (chart: string, column: string, search_term?: string) =>
+		cardValues: (
+			chart: string,
+			column: string,
+			search_term?: string,
+			granularity?: GranularityType,
+		) =>
 			call('insights.api.view.get_card_values', {
 				dashboard: state.name,
 				chart,
 				column,
 				search_term,
+				granularity,
 			}),
 		cardRange: (chart: string, column: string) =>
 			call('insights.api.view.get_card_range', { dashboard: state.name, chart, column }),
@@ -603,9 +723,23 @@ function makeDashboardPage(
 		}),
 	}) as DashboardView
 
+	// the mounts that show this page now
+	let mounts = 0
+
 	return {
 		view,
 		open,
+		enter: () => {
+			mounts++
+		},
+		// Nobody sees the cards a load in flight would fill, so the server stops
+		// its query. The next mount runs the cards it stopped.
+		leave: () => {
+			if (--mounts > 0) return
+			reads.forEach((read) => {
+				if (read.cancel()) stopped = true
+			})
+		},
 		forget: () => {
 			opened = false
 			// The cards are part of the snapshot. Mark them stale, because a filter
@@ -619,7 +753,10 @@ function makeDashboardPage(
 /** Which page a dashboard is viewed on, as the `dashboard_viewed` event names it. */
 export type DashboardSurface = 'dashboards' | 'shared' | 'desk'
 
-function fetchDashboard(dashboard: string, surface: DashboardSurface): Promise<DashboardViewDoc> {
+function fetchDashboard(
+	dashboard: string,
+	surface: DashboardSurface,
+): Promise<Refusable<DashboardViewDoc>> {
 	return call('insights.api.view.get_dashboard', { dashboard, surface })
 }
 
@@ -627,25 +764,39 @@ function fetchDashboard(dashboard: string, surface: DashboardSurface): Promise<D
  * The values a filter lists. Only the server knows the column behind it.
  *
  * `filters` is the current state of the other filters. The server applies them
- * and leaves this filter out, so the list narrows to what the other filters
- * allow.
+ * and leaves this filter out. Each value comes marked by whether the other
+ * filters leave rows for it; periods come narrowed to them.
  */
 function fetchFilterValues(
 	dashboard: string,
 	filter_name: string,
 	search_term?: string,
 	filters?: FilterValues,
-): Promise<string[]> {
+	granularity?: GranularityType,
+): Promise<Array<string | ListedValue>> {
 	return call('insights.api.view.get_filter_values', {
 		dashboard,
 		filter_name,
 		search_term,
 		filters,
+		granularity,
 	})
 }
 
+// The server offers a copy only of a workbook an app ships, which the site may
+// not edit (`insights.permissions.can_copy`)
 function duplicateWorkbook(workbook: string) {
-	return call('run_doc_method', { dt: 'Insights Workbook', dn: workbook, method: 'duplicate' })
-		.then((copy) => navigate(`/workbook/${copy}`))
-		.catch((err) => showErrorToast(err, false))
+	confirmDuplicateWorkbook({
+		message: __(
+			'This dashboard comes with an installed app, so it cannot be edited. Duplicating its workbook creates a new workbook that you own and can edit, with a copy of this dashboard and all the queries and charts behind it.',
+		),
+		// a doc method answers `{ message, docs }`
+		duplicate: () =>
+			call<{ message: string }>('run_doc_method', {
+				dt: 'Insights Workbook',
+				dn: workbook,
+				method: 'duplicate',
+			}).then((response) => response.message),
+		open: (copy) => navigate(`/workbook/${copy}`),
+	})
 }

@@ -21,8 +21,9 @@
 		</div>
 		<div>
 			<DemoDataBanner v-if="!isSidebarCollapsed" class="m-2 p-2" />
+			<UpgradeCard v-if="!isSidebarCollapsed" class="m-2" />
 			<SecurityUpdateCard v-if="!isSidebarCollapsed" class="m-2" />
-			<TrialBanner v-if="is_fc_site" :is-sidebar-collapsed="isSidebarCollapsed" />
+			<TrialBanner v-if="isFCSite" :is-sidebar-collapsed="isSidebarCollapsed" />
 			<SidebarLink
 				:label="isSidebarCollapsed ? __('Expand') : __('Collapse')"
 				:isCollapsed="isSidebarCollapsed"
@@ -42,61 +43,25 @@
 		</div>
 	</div>
 
-	<Settings v-model="showSettingsDialog" />
+	<Settings v-if="session.isAuthorized" v-model="showSettingsDialog" />
 </template>
 
 <script setup lang="ts">
 import { useStorage } from '@vueuse/core'
-import {
-	Book,
-	Database,
-	DatabaseZap,
-	LayoutGrid,
-	PanelRightOpen,
-	SettingsIcon,
-} from 'lucide-vue-next'
-import { computed, ref } from 'vue'
-import useSettings from '../settings/settings'
+import { PanelRightOpen } from 'lucide-vue-next'
 import Settings from '../settings/Settings.vue'
 import SidebarLink from './SidebarLink.vue'
 import DemoDataBanner from './DemoDataBanner.vue'
 import SecurityUpdateCard from './SecurityUpdateCard.vue'
+import UpgradeCard from '../upgrade/UpgradeCard.vue'
 import UserDropdown from './UserDropdown.vue'
 import { TrialBanner } from '@framework/ui/components/TrialBanner/index.ts'
 import { __ } from '../translation'
+import session from '../session'
+import { showSettingsDialog, useNavLinks } from './nav_links'
+import { isFCSite } from './user_menu'
 
+// A phone gets the tab bar instead, so this is the sidebar from `sm` up
 const isSidebarCollapsed = useStorage('insights:sidebarCollapsed', false)
-const showSettingsDialog = ref(false)
-
-const settings = useSettings()
-const is_fc_site = window.is_fc_site
-
-const links = ref([
-	{
-		label: __('Dashboards'),
-		icon: LayoutGrid,
-		to: 'DashboardList',
-	},
-	{
-		label: __('Workbooks'),
-		icon: Book,
-		to: 'WorkbookList',
-	},
-	{
-		label: __('Data Sources'),
-		icon: Database,
-		to: 'DataSourceList',
-	},
-	{
-		label: __('Data Store'),
-		icon: DatabaseZap,
-		to: 'DataStoreList',
-		hidden: computed(() => !settings.doc.enable_data_store),
-	},
-	{
-		label: __('Settings'),
-		icon: SettingsIcon,
-		onClick: () => (showSettingsDialog.value = true),
-	},
-])
+const links = useNavLinks()
 </script>

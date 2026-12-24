@@ -1,16 +1,19 @@
 import os
 import re
+import shutil
+import tempfile
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 import ibis
+import numpy as np
 import pandas as pd
 from ibis.backends.clickhouse import Backend as ClickHouseBackend
-from ibis.backends.postgres import Backend as PostgresBackend
+from ibis.backends.sql.compilers.base import SQLGlotCompiler
 from ibis.backends.sql.compilers.bigquery import BigQueryCompiler
 from ibis.backends.sql.compilers.clickhouse import ClickHouseCompiler
 from ibis.backends.sql.compilers.duckdb import DuckDBCompiler
@@ -25,13 +28,22 @@ from insights.insights.doctype.insights_chart_v3.chart_query import (
 from insights.insights.doctype.insights_data_source_v3.connectors.bigquery import get_bigquery_connection
 from insights.insights.doctype.insights_data_source_v3.connectors.clickhouse import get_clickhouse_connection
 from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import connect_duckdb
-from insights.insights.doctype.insights_data_source_v3.connectors.postgresql import get_postgres_connection
+from insights.insights.doctype.insights_data_source_v3.connectors.mariadb import (
+    InsightsMySQLCompiler,
+    get_mariadb_connection,
+)
+from insights.insights.doctype.insights_data_source_v3.connectors.postgresql import (
+    InsightsPostgresBackend,
+    get_postgres_connection,
+)
+from insights.insights.doctype.insights_data_source_v3.ibis import functions
 from insights.insights.doctype.insights_data_source_v3.ibis.functions import (
     date_diff,
     percentage_change,
     previous_period_value,
 )
-from insights.insights.doctype.insights_data_source_v3.ibis_utils import IbisQueryBuilder
+from insights.insights.doctype.insights_data_source_v3.ibis_utils import IbisQueryBuilder, execute_ibis_query
+from insights.insights.doctype.insights_data_source_v3.insights_data_source_v3 import db_connections
 from insights.tests.base import FakeDataSource, InsightsIntegrationTestCase
 from insights.utils import deep_convert_dict_to_dict as _dict
 
@@ -477,6 +489,34 @@ class TestIbisDateFilterOnDatetime(IbisQueryBuilderTestCase):
         _, midnight, evening, next_day = self.STAMPS
         self.assertEqual(self.filtered(">", "2026-08-05 00:00:00"), [evening, next_day])
 
+    # @feature dashboard.filter-datetime
+    def test_a_datetime_filter_keeps_the_rows_inside_its_minutes(self):
+        """The two values a Datetime dashboard filter routes: a range to the
+        minute, and a span of the last hours that ends when the query runs."""
+        _, midnight, evening, next_day = self.STAMPS
+        self.assertEqual(self.filtered("between", ["2026-08-05 17:00", "2026-08-05 17:30"]), [evening])
+        self.assertEqual(self.filtered("between", ["2026-08-05 17:00", "2026-08-05 17:29"]), [])
+
+        # a time to the minute names that whole minute, whichever operator compares it
+        stamps = (
+            "2026-08-05 17:29:59.600000",
+            "2026-08-05 17:30:00",
+            "2026-08-05 17:30:30",
+            "2026-08-05 17:31:00",
+        )
+        late, on, within, after = stamps
+        cases = {"=": [on, within], "!=": [late, after], "<=": [late, on, within], ">": [after], "<": [late]}
+        for operator, expected in cases.items():
+            with self.subTest(operator=operator):
+                self.assertEqual(self.filtered(operator, "2026-08-05 17:30", stamps), expected)
+        self.assertEqual(self.filtered("between", ["2026-08-05 17:00", "2026-08-05 17:29"], stamps), [late])
+
+        now = "insights.insights.query_builders.sql_functions.now_datetime"
+        with patch(now, return_value=datetime(2026, 8, 5, 18, 0)):
+            self.assertEqual(self.filtered("within", {"span": "last 1 hour"}), [evening])
+            self.assertEqual(self.filtered("within", {"span": "last 15 minutes"}), [])
+            self.assertEqual(self.filtered("within", {"span": "last 18 hours"}), [midnight, evening])
+
 
 class TestIbisDivision(IbisQueryBuilderTestCase):
     # @feature data-source.division-by-zero
@@ -500,7 +540,7 @@ class TestIbisDivision(IbisQueryBuilderTestCase):
                 ),
             ]
         )
-        with patch("ibis.postgres.connect", return_value=PostgresBackend()):
+        with patch.object(InsightsPostgresBackend, "do_connect"):
             connection = get_postgres_connection(FakeDataSource())
         sql = connection.compile(query.unbind())
         self.assertEqual(sql.count('NULLIF("t0"."income", 0)'), len(mutations))
@@ -1109,3 +1149,263 @@ class TestIbisPeriodValue(IbisQueryBuilderTestCase):
                     [None if pd.isna(v) else int(v) for v in result.execute()["previous"]],
                     [None, 1, None, 10],
                 )
+
+
+# one row of each kind a run has to carry back as it is, and a row of blanks
+DUCKDB_TYPED_ROWS = """
+SELECT * FROM (VALUES
+    (1, DATE '2026-01-31', TIMESTAMP '2026-01-31 10:20:30.123456',
+     TIMESTAMPTZ '2026-01-31 10:20:30+05:30', 12.50::DECIMAL(18, 2), TRUE, 'a', 1.5::DOUBLE),
+    (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+) AS t(id, day, moment, moment_tz, amount, flag, label, rate)
+"""
+MARIADB_TYPED_ROWS = """
+SELECT 1 AS id, CAST('2026-01-31' AS DATE) AS day,
+    CAST('2026-01-31 10:20:30.123456' AS DATETIME(6)) AS moment,
+    CAST(12.50 AS DECIMAL(18, 2)) AS amount, TRUE AS flag, 'a' AS label, 1.5e0 AS rate
+UNION ALL
+SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL
+"""
+
+
+class TestExecuteIbisQuery(InsightsIntegrationTestCase):
+    """A run hands back what ibis's own execute returns, on one compile."""
+
+    def run_counting_compiles(self, query, **kwargs):
+        compiles = []
+        to_sqlglot = SQLGlotCompiler.to_sqlglot
+
+        def counted(compiler, expr, **kw):
+            compiles.append(expr)
+            return to_sqlglot(compiler, expr, **kw)
+
+        with patch.object(SQLGlotCompiler, "to_sqlglot", counted):
+            result, _ = execute_ibis_query(query, cache=False, **kwargs)
+        return result, len(compiles)
+
+    def assert_runs_as_ibis_does(self, table):
+        cases = {
+            "every row": (table.order_by("id"), {"paginate": False}, table.order_by("id")),
+            "a page": (
+                table.order_by("id"),
+                {"page": 2, "page_size": 1},
+                table.order_by("id").limit(1, offset=1),
+            ),
+            "no rows": (table.filter(table.id < 0), {"paginate": False}, table.filter(table.id < 0)),
+        }
+        for case, (query, kwargs, as_ibis) in cases.items():
+            with self.subTest(case=case):
+                result, compiles = self.run_counting_compiles(query, **kwargs)
+                expected = as_ibis.execute().replace({pd.NaT: None, np.nan: None})
+                pd.testing.assert_frame_equal(result, expected)
+                self.assertEqual(compiles, 1)
+
+    # @feature query.result-values
+    def test_a_data_store_run_returns_what_ibis_returns_on_one_compile(self):
+        tmpdir = tempfile.mkdtemp(prefix="insights_execute_test_")
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
+        path = os.path.join(tmpdir, "store.duckdb")
+        self.enterContext(patch.object(insights.warehouse, "get_db_path", return_value=path))
+        db = connect_duckdb(path)
+        self.addCleanup(db.disconnect)
+        db.raw_sql(f"CREATE TABLE typed AS {DUCKDB_TYPED_ROWS}")
+
+        self.assert_runs_as_ibis_does(db.table("typed"))
+
+    # @feature query.result-values
+    def test_a_live_run_returns_what_ibis_returns_on_one_compile(self):
+        with db_connections():
+            db = frappe.get_doc("Insights Data Source v3", "Site DB")._get_ibis_backend()
+            self.assert_runs_as_ibis_does(db.sql(MARIADB_TYPED_ROWS))
+
+
+# a group with nulls and ties, one of only nulls, and one of a single row.
+# Text keeps MIN and MAX, and a framed window its own frame
+WINDOW_MIN_MAX_ROWS = """
+SELECT 'A' AS team, 3 AS amount, CAST('2026-03-01' AS DATE) AS day, 'pear' AS label
+UNION ALL SELECT 'A', 1, CAST('2026-01-01' AS DATE), 'apple'
+UNION ALL SELECT 'A', NULL, NULL, NULL
+UNION ALL SELECT 'A', 1, CAST('2026-01-01' AS DATE), 'apple'
+UNION ALL SELECT 'B', NULL, NULL, NULL
+UNION ALL SELECT 'B', NULL, NULL, NULL
+UNION ALL SELECT 'C', 7, CAST('2026-02-01' AS DATE), 'fig'
+"""
+WINDOW_MIN_MAX_CASES = {
+    "A": {
+        "min_amount": 1,
+        "max_amount": 3,
+        "min_day": pd.Timestamp("2026-01-01"),
+        "max_day": pd.Timestamp("2026-03-01"),
+        "min_label": "apple",
+        "max_label": "pear",
+        "max_amount_below_3": 1,
+        "min_amount_by_day": 1,
+        "running_max_amount": {1, 3},
+    },
+    "B": dict.fromkeys(
+        (
+            "min_amount",
+            "max_amount",
+            "min_day",
+            "max_day",
+            "min_label",
+            "max_label",
+            "max_amount_below_3",
+            "min_amount_by_day",
+            "running_max_amount",
+        )
+    ),
+    "C": {
+        "min_amount": 7,
+        "max_amount": 7,
+        "min_day": pd.Timestamp("2026-02-01"),
+        "max_day": pd.Timestamp("2026-02-01"),
+        "min_label": "fig",
+        "max_label": "fig",
+        "max_amount_below_3": None,
+        "min_amount_by_day": 7,
+        "running_max_amount": 7,
+    },
+}
+
+
+class TestIbisWindowMinMax(InsightsIntegrationTestCase):
+    # @feature query.expression-window-min-max
+    def test_a_grouped_min_or_max_gives_each_row_its_group_value_skipping_nulls_on_mariadb(self):
+        with db_connections():
+            db = frappe.get_doc("Insights Data Source v3", "Site DB")._get_ibis_backend()
+            table = db.sql(WINDOW_MIN_MAX_ROWS)
+            query = table.mutate(
+                **{
+                    f"{aggregate.__name__}_{column}": aggregate(table[column], group_by=table.team)
+                    for aggregate in (functions.min, functions.max)
+                    for column in ("amount", "day", "label")
+                },
+                max_amount_below_3=functions.max(table.amount, where=table.amount < 3, group_by=table.team),
+                min_amount_by_day=functions.min(table.amount, group_by=table.team, order_by=table.day),
+                running_max_amount=table.amount.max().over(
+                    ibis.window(group_by=table.team, order_by=table.day, rows=(None, 0))
+                ),
+            )
+
+            # MariaDB takes time in the square of the partition size for a window
+            # MIN or MAX: each whole-group one on a number or a date is a FIRST_VALUE
+            self.assertEqual(ibis.to_sql(query).count("FIRST_VALUE("), 6)
+            result = query.execute()
+
+        for team, expected in WINDOW_MIN_MAX_CASES.items():
+            rows = result[result.team == team]
+            for column, value in expected.items():
+                with self.subTest(team=team, column=column):
+                    self.assertEqual(
+                        {None if pd.isna(v) else v for v in rows[column]},
+                        value if isinstance(value, set) else {value},
+                    )
+
+    # @feature query.expression-window-min-max
+    def test_only_a_mariadb_server_has_its_window_min_and_max_rewritten(self):
+        for server, rewrites in (("11.8.9-MariaDB", True), ("8.0.36", False)):
+            backend = Mock(**{"con.get_server_info.return_value": server})
+            with self.subTest(server=server), patch("ibis.mysql.connect", return_value=backend):
+                db = get_mariadb_connection(FakeDataSource())
+                self.assertEqual(isinstance(db.compiler, InsightsMySQLCompiler), rewrites)
+
+
+# the first column is null in three of five rows, and in every row of status "o"
+ROW_COUNT_ROWS = """
+SELECT CAST(NULL AS CHAR(9)) AS email, 'o' AS status, 1 AS id, CAST(NULL AS CHAR(9)) AS note
+UNION ALL SELECT NULL, 'o', 2, NULL
+UNION ALL SELECT NULL, 'c', 3, NULL
+UNION ALL SELECT 'a@x.io', 'c', 4, NULL
+UNION ALL SELECT 'b@x.io', 'c', 5, NULL
+"""
+COUNT_OF_ROWS = {"measure_name": "value", "column_name": "count", "aggregation": "count"}
+
+
+class TestIbisRowCount(IbisQueryBuilderTestCase):
+    def run_on_each_engine(self, *operations):
+        """The result of the operations over ROW_COUNT_ROWS, on DuckDB and on MariaDB."""
+        with db_connections():
+            site_db = frappe.get_doc("Insights Data Source v3", "Site DB")._get_ibis_backend()
+            for engine, db in (("duckdb", ibis.duckdb.connect()), ("mariadb", site_db)):
+                builder = IbisQueryBuilder(self.make_query_doc([]))
+                builder.query = db.sql(ROW_COUNT_ROWS)
+                for operation in operations:
+                    builder.query = builder.perform_operation(_dict(operation))
+                yield engine, builder.query.execute()
+
+    def summarize(self, measure, by=()):
+        dimensions = [{"column_name": c, "dimension_name": c, "data_type": "String"} for c in by]
+        return {"type": "summarize", "measures": [measure], "dimensions": dimensions}
+
+    # @feature query.summarize-row-count
+    def test_a_count_of_rows_includes_the_rows_whose_first_column_is_null(self):
+        only_open = {"type": "filter", "expression": {"type": "expression", "expression": "status == 'o'"}}
+        for engine, result in self.run_on_each_engine(self.summarize(COUNT_OF_ROWS)):
+            with self.subTest("ungrouped", engine=engine):
+                self.assertEqual(result["value"].tolist(), [5])
+        for engine, result in self.run_on_each_engine(self.summarize(COUNT_OF_ROWS, by=["status"])):
+            with self.subTest("grouped", engine=engine):
+                self.assertEqual(dict(zip(result["status"], result["value"], strict=True)), {"o": 2, "c": 3})
+        for engine, result in self.run_on_each_engine(only_open, self.summarize(COUNT_OF_ROWS)):
+            with self.subTest("filtered", engine=engine):
+                self.assertEqual(result["value"].tolist(), [2])
+
+    # @feature query.summarize-row-count
+    def test_a_count_expression_counts_rows_without_a_column_and_non_null_values_with_one(self):
+        for expression, expected in (
+            ("count()", 5),
+            ("count(where=status == 'c')", 3),
+            ("count_if(status == 'o')", 2),
+            ("count_if(status == 'missing')", 0),
+            # a condition that is null in every row: ibis makes a conditional COUNT(*)
+            # a SUM on MySQL, which would be null here
+            ("count_if(note == 'x')", 0),
+            ("count(email)", 2),
+            ("count_if(status == 'o', email)", 0),
+            ("count_if(status == 'c', email)", 2),
+        ):
+            measure = {
+                "measure_name": "value",
+                "expression": {"type": "expression", "expression": expression},
+                "data_type": "Integer",
+            }
+            for engine, result in self.run_on_each_engine(self.summarize(measure)):
+                with self.subTest(expression=expression, engine=engine):
+                    self.assertEqual(result["value"].tolist(), [expected])
+
+    # @feature query.summarize-row-count
+    def test_a_row_count_on_sql_server_counts_a_value_and_not_a_predicate(self):
+        """T-SQL has no boolean value, so it rejects `COUNT([email] IS NULL)`."""
+        conditional = {
+            "measure_name": "open",
+            "expression": {"type": "expression", "expression": "count_if(status == 'o')"},
+            "data_type": "Integer",
+        }
+        for measure, counted in (
+            (COUNT_OF_ROWS, "COUNT(IIF([t0].[email] IS NULL, 1, 1))"),
+            (conditional, "COUNT(IIF([t0].[status] = 'o', IIF([t0].[email] IS NULL, 1, 1), NULL))"),
+        ):
+            builder = IbisQueryBuilder(self.make_query_doc([]))
+            builder.query = ibis.table({"email": "string", "status": "string"}, name="users")
+            query = builder.apply_summary(_dict(self.summarize(measure)))
+            with self.subTest(measure=measure["measure_name"]):
+                self.assertIn(counted, " ".join(ibis.to_sql(query, dialect="mssql").split()))
+
+    # @feature query.summarize-row-count
+    def test_a_windowed_count_counts_the_rows_of_its_group(self):
+        for expression, expected in (
+            ("count(group_by=status)", {1: 2, 2: 2, 3: 3, 4: 3, 5: 3}),
+            # order_by does not make it a running count
+            ("count(group_by=status, order_by=id)", {1: 2, 2: 2, 3: 3, 4: 3, 5: 3}),
+            ("count(email, group_by=status)", {1: 0, 2: 0, 3: 2, 4: 2, 5: 2}),
+        ):
+            mutate = {
+                "type": "mutate",
+                "new_name": "value",
+                "data_type": "Integer",
+                "expression": {"type": "expression", "expression": expression},
+            }
+            for engine, result in self.run_on_each_engine(mutate):
+                with self.subTest(expression=expression, engine=engine):
+                    self.assertEqual(dict(zip(result["id"], result["value"], strict=True)), expected)

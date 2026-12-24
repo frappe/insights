@@ -1,11 +1,22 @@
+from unittest.mock import patch
+
 import frappe
 import ibis
+import ibis.expr.operations as ops
 import sqlglot as sg
+from frappe.model import optional_fields
 
+from insights.exceptions import QueryRefused
+from insights.insights.doctype.insights_data_source_v3 import data_warehouse
 from insights.insights.doctype.insights_data_source_v3.ibis_utils import IbisQueryBuilder
 from insights.insights.doctype.insights_data_source_v3.insights_data_source_v3 import db_connections
-from insights.insights.doctype.insights_table_v3.insights_table_v3 import InsightsTablev3
-from insights.insights.query_utils import extract_sql_table_refs
+from insights.insights.doctype.insights_table_v3.insights_table_v3 import InsightsTablev3, get_table_name
+from insights.insights.query_utils import (
+    alias_qualified_tables,
+    extract_sql_table_refs,
+    extract_table_deps_from_sql_operations,
+    fold_identifiers,
+)
 from insights.tests.base import InsightsIntegrationTestCase
 from insights.tests.factories import as_user, create_user, delete_users
 
@@ -47,12 +58,28 @@ class TestNativeSQL(InsightsIntegrationTestCase):
         permissions of the user who runs the test.
         """
         if replace_map is None:
-            tables = self.builder._get_sql_table_names(raw_sql, dialect=self.dialect)
+            tables = self.builder._get_sql_table_names(raw_sql, self.data_source, dialect=self.dialect)
             replace_map = {
-                table: ibis.to_sql(InsightsTablev3.get_ibis_table(SITE_DB, table, use_live_connection=True))
-                for table in tables
+                reference: ibis.to_sql(
+                    InsightsTablev3.get_ibis_table(SITE_DB, table, use_live_connection=True)
+                )
+                for reference, table in tables.items()
             }
         return self.builder._replace_sql_tables(raw_sql, replace_map, dialect=self.dialect)
+
+    def sent_sql(self, raw_sql):
+        """The SQL a native query sends the database, as the user in effect reads it."""
+        operations = [{"type": "sql", "data_source": SITE_DB, "raw_sql": raw_sql}]
+        built = IbisQueryBuilder(self.make_query_doc(operations)).build()
+        return built.op().find(ops.SQLQueryResult)[0].query
+
+    def bound_references(self, sql):
+        """The tables the outermost query of `sql` reads through a binding, by
+        the name the query gives them. A binding's own subqueries, such as the
+        one that narrows its rows, are not counted."""
+        parsed = sg.parse_one(sql, dialect=self.dialect)
+        sources = [parsed.args["from_"], *(parsed.args.get("joins") or [])]
+        return sorted(source.this.alias for source in sources if isinstance(source.this, sg.exp.Subquery))
 
     def cte_names(self, sql):
         parsed = sg.parse_one(sql, dialect=self.dialect)
@@ -147,11 +174,36 @@ class TestNativeSQL(InsightsIntegrationTestCase):
             "join `tabUser` u on 1 = 1"
         )
 
-        self.assertEqual(self.builder._get_sql_table_names(raw_sql, dialect=self.dialect), {"tabUser"})
+        self.assertEqual(
+            self.builder._get_sql_table_names(raw_sql, self.data_source, dialect=self.dialect),
+            {"tabUser": "tabUser"},
+        )
 
         # inside its own block, the CTE does hide the table
         hidden = "with `tabUser` as (select 1 as n) select n from `tabUser`"
-        self.assertEqual(self.builder._get_sql_table_names(hidden, dialect=self.dialect), set())
+        self.assertEqual(
+            self.builder._get_sql_table_names(hidden, self.data_source, dialect=self.dialect), {}
+        )
+
+    # @feature query.native-sql
+    def test_every_table_of_an_aliased_grouped_join_gets_a_binding(self):
+        """A scope does not list the first table of `(a JOIN b) AS g`. Unbound, it
+        would be read without the reader's permissions."""
+        raw_sql = "select g.name from (`tabUser` join `tabToDo` on true) as g"
+
+        self.assertEqual(
+            self.builder._get_sql_table_names(raw_sql, self.data_source, dialect=self.dialect),
+            {"tabUser": "tabUser", "tabToDo": "tabToDo"},
+        )
+
+    # @feature query.native-sql
+    def test_a_cte_in_an_aliased_grouped_join_is_not_a_table(self):
+        raw_sql = "with c as (select 1 as id) select g.id from (c cross join `tabToDo`) as g"
+
+        self.assertEqual(
+            self.builder._get_sql_table_names(raw_sql, self.data_source, dialect=self.dialect),
+            {"tabToDo": "tabToDo"},
+        )
 
     # @feature query.native-sql
     def test_a_commented_query_names_the_tables_it_runs_on(self):
@@ -172,7 +224,10 @@ class TestNativeSQL(InsightsIntegrationTestCase):
         applies the reader's permissions."""
         raw_sql = "select u.name from (select 1 as n) as `tabUser` join `tabUser` as u on 1 = 1"
 
-        self.assertEqual(self.builder._get_sql_table_names(raw_sql, dialect=self.dialect), {"tabUser"})
+        self.assertEqual(
+            self.builder._get_sql_table_names(raw_sql, self.data_source, dialect=self.dialect),
+            {"tabUser": "tabUser"},
+        )
 
         rewritten = self.rewrite(raw_sql, {"tabUser": "SELECT * FROM `tabUser`"})
 
@@ -198,7 +253,7 @@ class TestNativeSQL(InsightsIntegrationTestCase):
     # @feature query.native-sql permissions.not-permitted-chart
     def test_a_reader_with_every_row_still_loses_a_column_they_may_not_read(self):
         """A reader who may read every row gets no `WHERE`. A held-back column
-        must still be removed."""
+        must still be removed, from every `*` that would return it."""
         reader = "native_sql_permlevel@test.com"
         create_user(reader, first_name="Native", last_name="Reader", roles="System Manager")
         self.addCleanup(delete_users, reader)
@@ -219,11 +274,49 @@ class TestNativeSQL(InsightsIntegrationTestCase):
         self.addCleanup(frappe.clear_cache, doctype="ToDo")
         self.addCleanup(frappe.delete_doc, "Property Setter", setter.name, force=True)
 
-        with as_user(reader), db_connections():
-            rows = self.run_native_sql("select * from `tabToDo` limit 1")
+        for raw_sql in (
+            "select * from `tabToDo` limit 1",
+            "select t.* from `tabToDo` t limit 1",
+            "select * from (select * from `tabToDo`) x limit 1",
+        ):
+            with self.subTest(raw_sql), as_user(reader), db_connections():
+                rows = self.run_native_sql(raw_sql)
+                self.assertIn("description", rows.columns)
+                self.assertNotIn("status", rows.columns)
 
-        self.assertIn("description", rows.columns)
-        self.assertNotIn("status", rows.columns)
+    # @feature query.native-sql permissions.site-user-permissions
+    def test_a_table_is_read_as_written_only_where_its_binding_changes_nothing(self):
+        """A binding that adds no `WHERE` and leaves out no column reads what the
+        table does, so the database is handed the table as written. A binding
+        that leaves out a column is kept whatever the query names, and so is the
+        binding of a reader whose rows are narrowed."""
+        every_row = "native_sql_every_row@test.com"
+        narrowed = "native_sql_narrowed@test.com"
+        create_user(every_row, first_name="Native", last_name="Every Row", roles="System Manager")
+        create_user(narrowed, first_name="Native", last_name="Narrowed", roles="Insights User")
+        self.addCleanup(delete_users, every_row, narrowed)
+
+        queries = {
+            "select count(*) as n from `tabToDo`": ["tabToDo"],
+            "select t.priority, count(*) as n from `tabToDo` t group by t.priority": ["t"],
+            "select * from `tabToDo` limit 1": ["tabToDo"],
+            "select t.name from `tabToDo` t natural join `tabToDo` t2": ["t", "t2"],
+        }
+        # Frappe v16 took `_comments` out of `optional_fields`, so every binding
+        # leaves it out. Put back, the reader may read every column of `ToDo`
+        with patch("frappe.model.optional_fields", (*optional_fields, "_comments")):
+            for raw_sql in queries:
+                with self.subTest(raw_sql, held_back=None), as_user(every_row), db_connections():
+                    self.assertEqual(self.bound_references(self.sent_sql(raw_sql)), [])
+
+            with as_user(narrowed), db_connections():
+                sent = self.sent_sql("select count(*) as n from `tabToDo`")
+            self.assertEqual(self.bound_references(sent), ["tabToDo"])
+
+            self.make_status_permlevel()
+            for raw_sql, references in queries.items():
+                with self.subTest(raw_sql, held_back="status"), as_user(every_row), db_connections():
+                    self.assertEqual(self.bound_references(self.sent_sql(raw_sql)), references)
 
     # @feature query.native-sql permissions.site-user-permissions
     def test_a_reader_narrowed_by_rows_runs_native_sql_on_the_data_store(self):
@@ -233,7 +326,13 @@ class TestNativeSQL(InsightsIntegrationTestCase):
         create_user(reader, first_name="Native", last_name="Rows", roles="Insights User")
         self.addCleanup(delete_users, reader)
 
-        with as_user(reader), db_connections():
+        # the queue is the boundary: a real import job would outlive this test and
+        # move the state later tests read
+        with (
+            as_user(reader),
+            db_connections(),
+            patch.object(data_warehouse, "enqueue_warehouse_table_import"),
+        ):
             rows = self.run_native_sql(
                 "select status, count(*) as todos from tabToDo group by status", use_live_connection=0
             )
@@ -275,13 +374,344 @@ class TestNativeSQL(InsightsIntegrationTestCase):
         self.assertEqual(self.rewrite(raw_sql, {}), raw_sql)
 
     # @feature query.native-sql-one-statement
-    def test_a_schema_qualified_table_is_refused(self):
-        # a binding is looked up by the bare name, so reading `sales.orders`
-        # would bind whichever `orders` the default schema holds
-        with self.assertRaises(frappe.ValidationError):
-            self.builder._validate_native_sql(
-                "select * from sales.orders", use_live_connection=True, dialect=self.dialect
+    def test_a_table_in_a_schema_the_data_source_does_not_read_is_refused(self):
+        # binding the bare name would read whichever `orders` the data source's schema holds
+        postgres = self.postgres_data_source("sales, finance")
+        for raw_sql, data_source in (
+            ("select * from sales.orders", self.data_source),
+            ("select * from hr.employees", postgres),
+            ("select * from shop.sales.orders", postgres),
+        ):
+            with self.subTest(raw_sql=raw_sql, data_source=data_source.database_type):
+                with self.assertRaises(QueryRefused):
+                    self.builder._validate_native_sql(
+                        raw_sql,
+                        use_live_connection=True,
+                        data_source=data_source,
+                        dialect=data_source.get_sqlglot_dialect(),
+                    )
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_schema_qualified_table_reads_the_table_the_data_source_lists(self):
+        raw_sql = "select o.amount, i.paid from sales.orders o join finance.invoices i on i.order_id = o.id"
+
+        for schema, tables in (
+            ("sales, finance", {"sales.orders": "sales.orders", "finance.invoices": "finance.invoices"}),
+            # one schema leaves names unqualified, as `get_table_list` lists them
+            ("sales", None),
+        ):
+            with self.subTest(schema=schema):
+                postgres = self.postgres_data_source(schema)
+                if tables is None:
+                    with self.assertRaises(QueryRefused):
+                        self.builder._validate_native_sql(
+                            raw_sql, use_live_connection=True, data_source=postgres, dialect="postgres"
+                        )
+                    self.assertEqual(
+                        self.builder._get_sql_table_names("select * from sales.orders", postgres, "postgres"),
+                        {"sales.orders": "orders"},
+                    )
+                    continue
+
+                self.builder._validate_native_sql(
+                    raw_sql, use_live_connection=True, data_source=postgres, dialect="postgres"
+                )
+                self.assertEqual(self.builder._get_sql_table_names(raw_sql, postgres, "postgres"), tables)
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_schema_qualified_table_is_replaced_by_its_binding(self):
+        raw_sql = "select orders.amount from sales.orders join orders as o on o.id = orders.id"
+
+        rewritten = self.builder._replace_sql_tables(
+            raw_sql,
+            {"sales.orders": 'SELECT * FROM "sales"."orders" WHERE region = \'north\''},
+            dialect="postgres",
+        )
+
+        # the unqualified `orders` names another table, so it keeps its own reference
+        self.assertEqual(
+            rewritten,
+            'SELECT orders.amount FROM (SELECT * FROM "sales"."orders" WHERE region = \'north\') AS orders '
+            "JOIN orders AS o ON o.id = orders.id",
+        )
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_qualified_table_is_aliased_by_its_full_name_where_its_name_is_shared(self):
+        """A binding has no schema, so the alias keeps `sales.orders` and
+        `finance.orders` apart, in one block or across a correlated subquery."""
+        for raw_sql, aliased in (
+            (
+                "select sales.orders.amount, finance.orders.total from sales.orders "
+                "join finance.orders on finance.orders.id = sales.orders.id",
+                'SELECT "sales.orders".amount, "finance.orders".total FROM sales.orders AS "sales.orders" '
+                'JOIN finance.orders AS "finance.orders" ON "finance.orders".id = "sales.orders".id',
+            ),
+            (
+                "select id from sales.orders "
+                "where exists (select 1 from finance.refunds as orders where orders.order_id = sales.orders.id)",
+                'SELECT id FROM sales.orders AS "sales.orders" '
+                'WHERE EXISTS(SELECT 1 FROM finance.refunds AS orders WHERE orders.order_id = "sales.orders".id)',
+            ),
+        ):
+            with self.subTest(raw_sql=raw_sql):
+                self.assertEqual(alias_qualified_tables(raw_sql, "postgres"), aliased)
+
+        # a query with no qualified table reaches the database as written
+        self.assertEqual(
+            alias_qualified_tables("select `tabUser`.name from `tabUser`", "mysql"),
+            "select `tabUser`.name from `tabUser`",
+        )
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_qualified_table_keeps_the_name_the_database_knows_it_by(self):
+        # so a whole-row `orders` still names the table
+        for raw_sql, aliased in (
+            (
+                "select row_to_json(orders) from sales.orders",
+                "SELECT ROW_TO_JSON(orders) FROM sales.orders AS orders",
+            ),
+            (
+                "select sales.orders.amount from sales.orders",
+                "SELECT orders.amount FROM sales.orders AS orders",
+            ),
+            (
+                "with o as (select * from sales.orders) select o.id from o",
+                "WITH o AS (SELECT * FROM sales.orders AS orders) SELECT o.id FROM o",
+            ),
+            (
+                "with c as (select 1 as id) select c2.id, sales.orders.amount from sales.orders join c as c2 on true",
+                "WITH c AS (SELECT 1 AS id) SELECT c2.id, orders.amount FROM sales.orders AS orders "
+                "JOIN c AS c2 ON TRUE",
+            ),
+            (
+                # the CTE is not in the subquery's FROM, so `orders` is the outer table
+                "with orders as (select 1 as id) select (select orders.id from finance.x) from sales.orders",
+                "WITH orders AS (SELECT 1 AS id) SELECT (SELECT orders.id FROM finance.x AS x) "
+                "FROM sales.orders AS orders",
+            ),
+            (
+                # one UNION branch does not see the other's `orders`
+                "select row_to_json(orders) from sales.orders "
+                "union all select row_to_json(orders) from finance.orders",
+                "SELECT ROW_TO_JSON(orders) FROM sales.orders AS orders "
+                "UNION ALL SELECT ROW_TO_JSON(orders) FROM finance.orders AS orders",
+            ),
+            (
+                # an aliased group hides the `orders` it joins
+                "select row_to_json(orders) from sales.orders "
+                "cross join (finance.orders cross join finance.invoices) as g",
+                "SELECT ROW_TO_JSON(orders) FROM sales.orders AS orders CROSS JOIN "
+                '(finance.orders AS "finance.orders" CROSS JOIN finance.invoices AS invoices) AS g',
+            ),
+        ):
+            with self.subTest(raw_sql=raw_sql):
+                self.assertEqual(alias_qualified_tables(raw_sql, "postgres"), aliased)
+
+    # @feature query.native-sql
+    def test_a_grouped_join_keeps_the_tables_it_joins(self):
+        # sqlglot hangs the joins of `(a JOIN b)` on `a`, so replacing `a` alone drops `b`
+        rewritten = self.builder._replace_sql_tables(
+            "select orders.id from (orders join invoices on orders.id = invoices.order_id)",
+            {"orders": "SELECT * FROM orders", "invoices": "SELECT * FROM invoices"},
+            dialect="postgres",
+        )
+
+        self.assertEqual(
+            rewritten,
+            "SELECT orders.id FROM ((SELECT * FROM orders) AS orders JOIN (SELECT * FROM invoices) AS invoices "
+            "ON orders.id = invoices.order_id)",
+        )
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_grouped_join_is_read_by_the_tables_it_joins(self):
+        self.assertEqual(
+            alias_qualified_tables(
+                "select sales.orders.id from (sales.orders join finance.invoices "
+                "on sales.orders.id = finance.invoices.order_id)",
+                "postgres",
+            ),
+            "SELECT orders.id FROM (sales.orders AS orders JOIN finance.invoices AS invoices "
+            "ON orders.id = invoices.order_id)",
+        )
+
+    # @feature query.native-sql-schema-qualified
+    def test_an_aliased_grouped_join_hides_the_tables_it_joins(self):
+        # outside the group, `orders` is its alias, not either of the tables it joins
+        self.assertEqual(
+            alias_qualified_tables(
+                "select orders.id from (sales.orders join finance.orders using (id)) as orders", "postgres"
+            ),
+            'SELECT orders.id FROM (sales.orders AS "sales.orders" JOIN finance.orders AS "finance.orders" USING (id)) AS orders',
+        )
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_column_that_could_name_two_tables_is_refused(self):
+        # as the database refuses it
+        with self.assertRaises(QueryRefused):
+            alias_qualified_tables(
+                "select orders.id from sales.orders join finance.orders on true", "postgres"
             )
+
+    # @feature query.native-sql-one-statement
+    def test_a_table_function_is_refused(self):
+        # it names no table, so no binding replaces it: on the data store DuckDB
+        # reads the stored copy whole
+        for raw_sql in ("select * from query('select 1 as one')", "select * from query_table('tabUser')"):
+            with self.subTest(raw_sql=raw_sql), self.assertRaises(QueryRefused):
+                self.builder._validate_native_sql(
+                    raw_sql, use_live_connection=False, data_source=self.data_source, dialect=self.dialect
+                )
+
+    # @feature query.native-sql-schema-qualified
+    def test_an_alias_spelled_as_a_full_table_name_is_refused(self):
+        # the rewrite would alias `sales.orders` as `"sales.orders"` too
+        with self.assertRaises(QueryRefused):
+            alias_qualified_tables(
+                'select 1 from sales.orders join finance.orders on true join sales.refunds as "sales.orders" on true',
+                "postgres",
+            )
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_table_named_with_a_dot_is_refused(self):
+        # its name is spelled as `sales.orders` is, so it cannot get a binding of its own
+        with self.assertRaises(QueryRefused):
+            self.builder._validate_native_sql(
+                'select s.id from "sales.orders" s cross join sales.orders o',
+                use_live_connection=True,
+                data_source=self.postgres_data_source("sales, finance"),
+                dialect="postgres",
+            )
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_cte_does_not_hide_a_qualified_table(self):
+        # a CTE name has no schema; unbound, `sales.orders` would skip the permission filter
+        raw_sql = "with orders as (select 1 as id) select * from sales.orders join orders on true"
+
+        self.assertEqual(
+            [ref.reference for ref in extract_sql_table_refs(raw_sql, "postgres")], ["sales.orders"]
+        )
+
+    # @feature query.native-sql-schema-qualified
+    def test_an_unquoted_name_is_read_lowercased(self):
+        # as PostgreSQL reads it; a quoted name keeps its case
+        self.assertEqual(
+            fold_identifiers('select * from Sales.Orders join "Finance".invoices on true', "postgres"),
+            'SELECT * FROM sales.orders JOIN "Finance".invoices ON TRUE',
+        )
+        # the Data Store returns an output column as written
+        self.assertEqual(
+            fold_identifiers("select Amount as Total from Sales.Orders", "postgres"),
+            "SELECT Amount AS Total FROM sales.orders",
+        )
+        # DuckDB lowercases a quoted name too, so only PostgreSQL folds
+        for dialect in ("duckdb", "mysql"):
+            self.assertEqual(fold_identifiers("select * from Orders", dialect), "select * from Orders")
+
+    # @feature query.native-sql-schema-qualified
+    def test_a_deleted_data_source_still_names_its_tables(self):
+        # an unnamed table would let a chart reading it pass the permission check
+        operations = [
+            {"type": "sql", "data_source": "Deleted Source", "raw_sql": "select * from sales.orders"}
+        ]
+
+        self.assertEqual(
+            extract_table_deps_from_sql_operations(operations),
+            [{"data_source": "Deleted Source", "table_name": "orders"}],
+        )
+
+    # @feature query.native-sql-schema-qualified
+    def test_an_unqualified_name_reads_the_first_schema_that_lists_it(self):
+        # as PostgreSQL's search path does, so the permission check names the table read
+        postgres = self.postgres_data_source("sales, finance")
+        self.list_tables(postgres, "sales.orders", "finance.orders", "finance.invoices")
+
+        self.assertEqual(
+            self.builder._get_sql_table_names(
+                "select * from orders, invoices, refunds", postgres, "postgres"
+            ),
+            {"orders": "sales.orders", "invoices": "finance.invoices", "refunds": "sales.refunds"},
+        )
+
+    def list_tables(self, data_source, *tables):
+        self.addCleanup(frappe.db.delete, "Insights Table v3", {"data_source": data_source.name})
+        for table in tables:
+            frappe.get_doc(
+                {
+                    "doctype": "Insights Table v3",
+                    "name": get_table_name(data_source.name, table),
+                    "data_source": data_source.name,
+                    "table": table,
+                }
+            ).db_insert()
+
+    def postgres_data_source(self, schema):
+        data_source = frappe.get_doc(
+            {
+                "doctype": "Insights Data Source v3",
+                "title": "Native SQL Postgres",
+                "database_type": "PostgreSQL",
+                "database_name": "shop",
+                "schema": schema,
+            }
+        )
+        data_source.name = "native_sql_postgres"
+        return data_source
+
+    # @feature query.native-sql-one-statement
+    def test_a_table_function_that_makes_rows_from_its_arguments_is_accepted(self):
+        # v3 ran these: a date spine, rows from a JSON column, a list of values
+        for dialect, raw_sql in (
+            (
+                "postgres",
+                """select d::date as day, count(so.name) from generate_series('2026-01-01'::date,
+                '2026-03-31'::date, interval '1 day') as d left join "tabSales Order" so
+                on so.transaction_date = d::date group by 1""",
+            ),
+            ("postgres", "select x from unnest(array['Open', 'Closed']) as u(x)"),
+            ("postgres", """select e->>'item' from "tabToDo", jsonb_array_elements('[]'::jsonb) as e"""),
+            (
+                "mysql",
+                """select jt.item from tabToDo, json_table('[{"item": "a"}]', '$[*]'
+                columns (item varchar(140) path '$.item')) as jt""",
+            ),
+            ("mysql", "select * from (values (1, 'Open'), (2, 'Closed')) as v(id, status)"),
+            ("duckdb", "select range as n from range(10)"),
+            ("sqlite", "select value from json_each('[1, 2]')"),
+        ):
+            with self.subTest(raw_sql=raw_sql):
+                self.builder._validate_native_sql(
+                    raw_sql, use_live_connection=True, data_source=self.data_source, dialect=dialect
+                )
+
+    # @feature query.native-sql
+    def test_json_table_runs_on_the_site_database(self):
+        rows = self.run_native_sql(
+            """select jt.status from json_table('[{"status": "Open"}, {"status": "Closed"}]', '$[*]'
+            columns (status varchar(140) path '$.status')) as jt"""
+        )
+        self.assertEqual(list(rows["status"]), ["Open", "Closed"])
+
+    # @feature query.native-sql-one-statement
+    def test_a_function_that_runs_a_query_is_refused(self):
+        # the query it runs is a string, so no binding replaces the table it reads
+        for dialect, raw_sql in (
+            ("postgres", """select query_to_xml('select * from "tabUser"', true, true, '')"""),
+            ("postgres", """select ts_stat('select to_tsvector(email) from "tabUser"')"""),
+            ("postgres", """select ts_rewrite(to_tsquery('a'), 'select * from "tabUser"')"""),
+            ("postgres", """select * from crosstab('select * from "tabUser"') as ct(a text)"""),
+            ("postgres", "select pg_catalog.pg_read_file('postgresql.conf')"),
+            ("postgres", "select pg_stat_file('postgresql.conf')"),
+            ("mysql", "select load_file('/etc/passwd')"),
+            ("sqlite", "select readfile('/etc/passwd')"),
+            ("sqlite", "select load_extension('fileio')"),
+            ("duckdb", "select parquet_metadata('x.parquet')"),
+            ("duckdb", "select sniff_csv('x.csv')"),
+            ("duckdb", "select * from postgres_query('db', 'select 1')"),
+        ):
+            with self.subTest(raw_sql=raw_sql), self.assertRaises(QueryRefused):
+                self.builder._validate_native_sql(
+                    raw_sql, use_live_connection=True, data_source=self.data_source, dialect=dialect
+                )
 
     # --- the format button ---
 

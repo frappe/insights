@@ -6,6 +6,7 @@ import { FormControl } from 'frappe-ui'
 import { DatabaseIcon, GitFork, Search } from 'lucide-vue-next'
 import { computed, inject, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import LoadingOverlay from '../components/LoadingOverlay.vue'
 import { __ } from '../translation'
 import type { Workbook } from './workbook'
 import { workbookKey } from './workbook_key'
@@ -161,12 +162,7 @@ function onNodeClick(_evt: MouseEvent, node: any) {
 
 			<!-- Canvas -->
 			<div class="relative h-[520px] overflow-hidden rounded-6 border border-outline-gray-1">
-				<div
-					v-if="loading"
-					class="absolute inset-0 z-10 flex items-center justify-center bg-surface-base/80"
-				>
-					<div class="text-sm text-ink-gray-3">{{ __('Loading\u2026') }}</div>
-				</div>
+				<LoadingOverlay v-if="loading" />
 
 				<VueFlow
 					:nodes="vfNodes"

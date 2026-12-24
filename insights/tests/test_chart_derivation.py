@@ -13,19 +13,66 @@ Read `insights/insights/doctype/insights_chart_v3/chart_query.py` for what is
 being derived.
 """
 
+import copy
 import json
 import unittest
+from datetime import datetime
+from unittest.mock import patch
 
+import frappe
 from frappe import _
 
+from insights.insights.doctype.insights_chart_v3.chart_grain import DAY, GRAINS, derived_grain
 from insights.insights.doctype.insights_chart_v3.chart_query import (
+    AUTO_AXIS_POINTS,
+    bounded_grain,
+    bounded_span,
     comparison_timespans,
     config_errors,
     derive_operations,
     reads_newest_first,
     sparkline_operations,
 )
+from insights.insights.query_builders.sql_functions import read_on
 from insights.tests.factories import chart_derivation_fixtures, derivation_case
+
+AXIS_DATE = {"name": "posting_date", "type": "Date"}
+OCTOBER = (datetime(2026, 10, 1), datetime(2026, 11, 1))
+
+
+def on_date(operator, value, column="posting_date"):
+    return {
+        "type": "filter",
+        "column": {"type": "column", "column_name": column},
+        "operator": operator,
+        "value": value,
+    }
+
+
+def stretch(dashboard=(), chart=(), query=(), logical_operator="And"):
+    """The stretch `bounded_span` reads off filters on the dashboard, the
+    chart's config and the source query's own steps."""
+    adhoc = {"q": {"type": "filter_group", "logical_operator": logical_operator, "filters": list(dashboard)}}
+    config = {"filters": {"logical_operator": "And", "filters": list(chart)}}
+    return bounded_span("q", list(query), config, adhoc, AXIS_DATE)
+
+
+def datetime_grain(dashboard=()):
+    """The grain `bounded_grain` gives an `auto` axis on a Datetime column under
+    the dashboard's filters."""
+    adhoc = {"q": {"type": "filter_group", "logical_operator": "And", "filters": list(dashboard)}}
+    column = {"name": "posting_date", "type": "Datetime"}
+    return bounded_grain("q", [], {}, adhoc, column, GRAINS["Datetime"])[0]
+
+
+def timed_chart():
+    """An unsaved Line chart on query `q` with an `auto` Datetime axis."""
+    axis = {"column_name": "sampled_at", "data_type": "Datetime", "granularity": "auto"}
+    config = {"x_axis": {"dimension": axis}, "y_axis": {"series": []}}
+    return frappe.get_doc(
+        {"doctype": "Insights Chart v3", "chart_type": "Line", "query": "q", "config": frappe.as_json(config)}
+    )
+
 
 CHART_TYPES = {
     "Bar",
@@ -96,10 +143,9 @@ def _two_reading_config():
     return config
 
 
-def _against_measure(column, name):
-    """A comparison reading its number off a measure of its own."""
+def _target_measure(column, name):
+    """A target reading its number off a measure of its own."""
     return {
-        "source": "measure",
         "measure": {
             "aggregation": "sum",
             "column_name": column,
@@ -330,6 +376,213 @@ class TestChartDerivation(unittest.TestCase):
             (op["column"]["column_name"], op["direction"]) for op in operations if op["type"] == "order_by"
         ]
         self.assertEqual(sorts, [("posting_date", "asc")])
+
+    # @feature charts.auto-grain
+    def test_an_auto_axis_reads_a_month_daily_a_quarter_weekly_and_two_years_monthly(self):
+        dates = GRAINS["Date"]
+        days = {30: "day", 61: "week", 91: "week", 365: "week", 730: "month"}
+
+        for span, grain in days.items():
+            with self.subTest(days=span):
+                self.assertEqual(derived_grain(dates, span * DAY, AUTO_AXIS_POINTS), grain)
+
+    # @feature charts.auto-grain
+    def test_an_auto_axis_reads_its_stretch_off_each_shape_of_date_filter(self):
+        """A bare date names its whole day, as the engine reads it, so 1 to 31
+        October is the 31 days up to 1 November whichever way it is written."""
+        shapes = {
+            "between": [on_date("between", ["2026-10-01", "2026-10-31"])],
+            "within": [on_date("within", "last month")],
+            ">= and <=": [on_date(">=", "2026-10-01"), on_date("<=", "2026-10-31")],
+            "> and <": [on_date(">", "2026-09-30"), on_date("<", "2026-11-01")],
+        }
+        for shape, rules in shapes.items():
+            with self.subTest(shape=shape), read_on("2026-11-03"):
+                self.assertEqual(stretch(dashboard=rules), OCTOBER)
+
+        self.assertEqual(
+            stretch(dashboard=[on_date("=", "2026-10-05")]), (datetime(2026, 10, 5), datetime(2026, 10, 6))
+        )
+        self.assertEqual(
+            stretch(dashboard=[on_date("between", ["2026-10-05 09:00:00", "2026-10-05 17:30:00"])]),
+            (datetime(2026, 10, 5, 9), datetime(2026, 10, 5, 17, 30)),
+        )
+
+    # @feature charts.auto-grain dashboard.filter-datetime
+    def test_an_auto_axis_over_a_span_in_minutes_or_hours_reads_by_the_clock(self):
+        """A span in minutes or hours bounds the instants up to the read, not
+        whole days, so its axis groups by the minute or the hour."""
+        now = datetime(2026, 10, 5, 14, 20)
+        cases = {
+            "last 15 minutes": (datetime(2026, 10, 5, 14, 5), "minute"),
+            "last 24 hours": (datetime(2026, 10, 4, 14, 20), "hour"),
+        }
+        for span, (start, grain) in cases.items():
+            with self.subTest(span=span):
+                with patch("insights.insights.query_builders.sql_functions.now_datetime", return_value=now):
+                    bounds = stretch(dashboard=[on_date("within", {"span": span})])
+
+                self.assertEqual(bounds, (start, now))
+                seconds = (bounds[1] - bounds[0]).total_seconds()
+                self.assertEqual(derived_grain(GRAINS["Datetime"], seconds, AUTO_AXIS_POINTS), grain)
+
+    # @feature dashboard.filter-datetime
+    def test_an_auto_axis_over_a_window_in_minutes_reads_by_the_minute_up_to_three_hours(self):
+        """An incident window, relative or written to the minute, reads by the
+        minute: hourly it would be two or three points."""
+        now = datetime(2026, 10, 5, 14, 20, 30)
+        cases = {
+            "last 1 hour": ("within", "last 1 hour", "minute"),
+            "last 3 hours": ("within", "last 3 hours", "minute"),
+            "last 6 hours": ("within", "last 6 hours", "hour"),
+            "last 24 hours": ("within", "last 24 hours", "hour"),
+            "14:00 to 16:30": ("between", ["2026-10-04 14:00", "2026-10-04 16:30"], "minute"),
+            "a day to the minute": ("between", ["2026-10-04 00:00", "2026-10-04 23:59"], "hour"),
+            "ten days to the minute": ("between", ["2026-09-25 00:00", "2026-10-04 23:59"], "day"),
+        }
+        for name, (operator, value, grain) in cases.items():
+            with (
+                self.subTest(name),
+                patch("insights.insights.query_builders.sql_functions.now_datetime", return_value=now),
+            ):
+                self.assertEqual(datetime_grain(dashboard=[on_date(operator, value)]), grain)
+
+    # @feature dashboard.filter-datetime
+    def test_an_axis_read_by_the_minute_reads_every_point_past_the_charts_limit(self):
+        """14:00 to 16:30 by the minute is 151 points, and the 100 rows a chart
+        reads by default cut off its last 50 minutes."""
+        cases = {
+            "14:00 to 16:30": (["2026-10-04 14:00", "2026-10-04 16:30"], 181),
+            # an hour grain from a day span keeps the author's Limit
+            "one day": (["2026-10-04", "2026-10-04"], 10),
+            "ten days": (["2026-09-25", "2026-10-04"], 10),
+        }
+        for name, (value, rows) in cases.items():
+            with self.subTest(name):
+                chart = timed_chart()
+                adhoc = {"q": on_date("between", value, "sampled_at")}
+                with patch.object(type(chart), "setup_errors", return_value=[]):
+                    chart.take_auto_grain(adhoc)
+                self.assertEqual(chart.rows_to_read(10), rows)
+
+    # @feature charts.auto-grain
+    def test_an_auto_axis_over_days_keeps_its_grain_on_a_datetime_column(self):
+        """Only a window written in minutes or hours reads finer: a day span, a
+        range of days and a range of full timestamps keep `AUTO_AXIS_POINTS`."""
+        cases = {
+            "current day": ("within", "current day", "hour"),
+            "last 7 days": ("within", "last 7 days", "day"),
+            "one day": ("between", ["2026-10-04", "2026-10-04"], "hour"),
+            "timestamps": ("between", ["2026-10-04 14:00:00", "2026-10-04 16:30:00"], "hour"),
+        }
+        for name, (operator, value, grain) in cases.items():
+            with self.subTest(name), read_on("2026-10-05"):
+                self.assertEqual(datetime_grain(dashboard=[on_date(operator, value)]), grain)
+
+    # @feature charts.auto-grain
+    def test_an_auto_axis_over_one_month_of_filter_reads_daily(self):
+        start, end = stretch(dashboard=[on_date("between", ["2026-10-01", "2026-10-31"])])
+
+        self.assertEqual(
+            derived_grain(GRAINS["Date"], (end - start).total_seconds(), AUTO_AXIS_POINTS), "day"
+        )
+
+    # @feature charts.auto-grain
+    def test_an_auto_axis_stretch_is_where_the_dashboard_the_chart_and_the_query_agree(self):
+        """Each set of filters may close a different end, and the narrower one
+        wins where two close the same end."""
+        span = stretch(
+            dashboard=[on_date(">=", "2026-01-01")],
+            chart=[on_date("<", "2026-11-01")],
+            query=[
+                {"type": "source", "table": {"type": "table", "table_name": "tabGL Entry"}},
+                on_date(">=", "2026-10-01"),
+                {"type": "select", "column_names": ["posting_date", "debit"]},
+            ],
+        )
+
+        self.assertEqual(span, OCTOBER)
+
+    # @feature charts.auto-grain
+    def test_a_query_step_that_can_redefine_the_axis_column_hides_the_filters_before_it(self):
+        """A filter before such a step tested a column the chart no longer sees."""
+        steps = {
+            "mutate": {"type": "mutate", "new_name": "posting_date", "data_type": "Date", "expression": {}},
+            "rename": {"type": "rename", "column": {"column_name": "due_date"}, "new_name": "posting_date"},
+            # the engine writes a typed name as `posting_date`
+            "mutate as typed": {
+                "type": "mutate",
+                "new_name": "Posting Date",
+                "data_type": "Date",
+                "expression": {},
+            },
+            "rename as typed": {
+                "type": "rename",
+                "column": {"column_name": "due_date"},
+                "new_name": "Posting Date",
+            },
+            "cast": {"type": "cast", "column": {"column_name": "posting_date"}, "data_type": "Date"},
+            "summarize": {"type": "summarize", "measures": [], "dimensions": []},
+            "join": {"type": "join", "table": {}, "join_type": "left"},
+            "union": {"type": "union", "table": {}},
+            "sql": {"type": "sql", "raw_sql": "select 1", "data_source": "Site DB"},
+            "code": {"type": "code", "code": "pass"},
+        }
+        for kind, step in steps.items():
+            with self.subTest(step=kind):
+                span = stretch(
+                    chart=[on_date("<", "2026-11-01")],
+                    query=[on_date("between", ["2026-10-01", "2026-10-31"]), step],
+                )
+                self.assertIsNone(span)
+
+        other_column = {"type": "mutate", "new_name": "net", "data_type": "Decimal", "expression": {}}
+        span = stretch(query=[on_date("between", ["2026-10-01", "2026-10-31"]), other_column])
+        self.assertEqual(span, OCTOBER)
+
+    # @feature charts.auto-grain
+    def test_an_auto_axis_with_an_open_end_has_no_stretch_of_filters(self):
+        """The rows' own span stands in for an end no filter closes."""
+        cases = {
+            "one end": dict(dashboard=[on_date(">=", "2026-10-01")]),
+            "another column": dict(
+                dashboard=[on_date(">=", "2026-10-01"), on_date("<", "2026-11-01", column="due_date")]
+            ),
+            "an Or group": dict(
+                dashboard=[on_date(">=", "2026-10-01"), on_date("<", "2026-11-01")], logical_operator="Or"
+            ),
+            "a column on the other side": dict(
+                dashboard=[on_date("<", {"column_name": "due_date"}), on_date(">=", "2026-10-01")]
+            ),
+            "a value that is no date": dict(dashboard=[on_date("between", ["", "2026-10-31"])]),
+        }
+        for case, filters in cases.items():
+            with self.subTest(case=case):
+                self.assertIsNone(stretch(**filters))
+
+        self.assertIsNone(
+            bounded_span(
+                "q",
+                [],
+                {},
+                {"q": {"filters": [on_date("between", ["2026-10-01", "2026-10-31"])]}},
+                {"name": "posting_date", "type": "Time"},
+            )
+        )
+
+    # @feature charts.auto-grain
+    def test_an_auto_axis_nothing_resolved_is_derived_at_a_grain_the_engine_has(self):
+        """The engine has no `auto` grain, so a reader that derives a chart
+        without running it, such as the check of a chart's sorts, would build a
+        pipeline that refuses to compile."""
+        case = derivation_case("Line")
+        config = copy.deepcopy(case["config"])
+        config["x_axis"]["dimension"]["granularity"] = "auto"
+
+        operations = derive_operations("Line", case["query"], config)
+
+        summarize = next(op for op in operations if op["type"] == "summarize")
+        self.assertEqual(summarize["dimensions"][0]["granularity"], "month")
 
     # @feature charts.sort
     def test_an_axis_chart_on_a_category_is_left_in_the_order_it_arrived(self):
@@ -583,26 +836,26 @@ class TestChartDerivation(unittest.TestCase):
 
     # @feature charts.number-readings
     def test_a_name_naming_two_measures_is_reported(self):
-        """Every reading, target and comparison is read back off one result by
-        name, so two measures under one name would hand one card a number the
-        other one asked for."""
+        """Every reading and target is read back off one result by name, so two
+        measures under one name would hand one card a number the other one asked
+        for."""
         config = _two_reading_config()
         config["number_column_options"] = [
-            {"comparison": _against_measure("base_net_amount", "Last Month")},
-            {"comparison": _against_measure("line_cogs", "Last Month")},
+            {"target": _target_measure("base_net_amount", "Budget")},
+            {"target": _target_measure("line_cogs", "Budget")},
         ]
         errors = config_errors("Number", "sales-invoice-lines", config)
         self.assertTrue(errors)
-        self.assertIn("Last Month", errors[0])
+        self.assertIn("Budget", errors[0])
 
-        config["number_column_options"][1]["comparison"]["measure"]["measure_name"] = "COGS Last Month"
+        config["number_column_options"][1]["target"]["measure"]["measure_name"] = "COGS Budget"
         self.assertEqual(config_errors("Number", "sales-invoice-lines", config), [])
 
-    # @feature charts.number-comparison
-    def test_a_comparison_cannot_rename_a_readings_fold_either(self):
+    # @feature charts.number-target
+    def test_a_target_cannot_rename_a_readings_fold_either(self):
         config = _two_reading_config()
         config["number_column_options"] = [
-            {"comparison": _against_measure("line_cogs", "Revenue MTD")},
+            {"target": _target_measure("line_cogs", "Revenue MTD")},
         ]
         self.assertTrue(config_errors("Number", "sales-invoice-lines", config))
 
@@ -611,15 +864,15 @@ class TestChartDerivation(unittest.TestCase):
         """One name naming one fold twice is one column, however many cards read it."""
         config = _two_reading_config()
         config["number_column_options"] = [
-            {"comparison": _against_measure("base_net_amount", "Last Month")},
-            {"comparison": _against_measure("base_net_amount", "Last Month")},
+            {"target": _target_measure("base_net_amount", "Budget")},
+            {"target": _target_measure("base_net_amount", "Budget")},
         ]
         self.assertEqual(config_errors("Number", "sales-invoice-lines", config), [])
 
         operations = derive_operations("Number", "sales-invoice-lines", config)
         summarize = next(op for op in operations if op["type"] == "summarize")
         names = [m["measure_name"] for m in summarize["measures"]]
-        self.assertEqual(names, ["Revenue MTD", "COGS MTD", "Last Month"])
+        self.assertEqual(names, ["Revenue MTD", "COGS MTD", "Budget"])
 
     # @feature charts.number-readings
     def test_a_card_with_no_slice_reads_one_number_over_the_whole_result(self):

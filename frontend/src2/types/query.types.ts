@@ -1,4 +1,5 @@
-import { GranularityType } from '../helpers/constants'
+import { DimensionGranularity } from '../helpers/constants'
+import { SPAN_UNITS } from '../helpers/span_grammar'
 
 export type TableArgs = { type: 'table'; data_source: string; table_name: string }
 export type QueryTableArgs = {
@@ -33,7 +34,7 @@ export type Dimension = {
 	dimension_name: string
 	column_name: string
 	data_type: DimensionDataType
-	granularity?: GranularityType
+	granularity?: DimensionGranularity
 	/**
 	 * Groups by span membership rather than by a grain: one row per span,
 	 * named by the date the span starts on. The engine resolves them, so a
@@ -103,7 +104,9 @@ export interface RelativeDateParts {
 }
 
 export const SPAN_OPTIONS = ['Last', 'Current', 'Next']
-export const INTERVAL_TYPE_OPTIONS = ['Day', 'Week', 'Month', 'Quarter', 'Year', 'Fiscal Year']
+export const INTERVAL_TYPE_OPTIONS = SPAN_UNITS.map((unit) =>
+	unit.replace(/\b\w/g, (letter) => letter.toUpperCase()),
+)
 
 export type SourceArgs = { table: Table }
 export type Source = { type: 'source' } & SourceArgs

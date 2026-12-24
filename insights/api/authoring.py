@@ -44,10 +44,7 @@ from insights.insights.doctype.insights_chart_v3.chart_drill import (
     drill_rows_range,
     drill_rows_values,
 )
-from insights.insights.doctype.insights_chart_v3.chart_query import (
-    column_granularity,
-    config_errors,
-)
+from insights.insights.doctype.insights_chart_v3.chart_query import column_granularity
 from insights.insights.doctype.insights_chart_v3.record_link import record_links
 from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import (
     can_filter_card,
@@ -111,11 +108,11 @@ def get_chart_data(
         )
 
     chart, adhoc_filters = drilled_shape(
-        query, chart_type, config, chart_name, dashboard_items, filters, card_filters
+        query, chart_type, config, chart_name, dashboard_items, filters, card_filters, force=force
     )
     chart_type, config = chart.chart_type, frappe.parse_json(chart.config)
 
-    errors = config_errors(chart_type, chart.query, config)
+    errors = chart.setup_errors(config)
     if errors:
         return {"errors": errors}
 
@@ -128,7 +125,7 @@ def get_chart_data(
         result = chart_query.execute(
             force=force,
             page=page,
-            page_size=page_size or (config or {}).get("limit") or 100,
+            page_size=chart.rows_to_read(page_size or (config or {}).get("limit") or 100),
             adhoc_filters=adhoc_filters,
         )
         # read before the sparkline runs, because its build clears this record
@@ -149,6 +146,9 @@ def get_chart_data(
         # so the card reads the span it asked for rather than counting back from
         # the end
         **({"comparison_rows": rows} if (rows := chart.comparison_rows(result["rows"])) else {}),
+        # the Period the dashboard lent a card that states none. The builder
+        # renders the config it is editing, which must not keep it
+        **({"period": period} if (period := chart.flags.dashboard_period) else {}),
         # which permissions narrowed these rows, in the same shape as the
         # reader's card
         **scope,
@@ -200,7 +200,7 @@ def get_chart_count(
     chart, adhoc_filters = drilled_shape(
         query, chart_type, config, chart_name, dashboard_items, filters, card_filters
     )
-    if config_errors(chart.chart_type, chart.query, frappe.parse_json(chart.config)):
+    if chart.setup_errors():
         return 0
     return chart.count_rows(adhoc_filters, force=force)
 
@@ -378,6 +378,7 @@ def get_drill_rows_values(
     card_filters: list | None = None,
     row_filters: list | None = None,
     search_term: str | None = None,
+    granularity: str | None = None,
 ):
     """The values listed by the reader's own filter on a rows level of an unsaved shape."""
     if not is_writer(chart_name):
@@ -389,6 +390,7 @@ def get_drill_rows_values(
             filters=filters,
             row_filters=row_filters,
             search_term=search_term,
+            granularity=granularity,
         )
 
     chart, adhoc_filters = drilled_shape(
@@ -402,6 +404,7 @@ def get_drill_rows_values(
         adhoc_filters=adhoc_filters,
         row_filters=row_filters,
         operations=operations,
+        granularity=granularity,
     )
 
 
@@ -445,12 +448,14 @@ def get_drill_rows_range(
     )
 
 
-def drilled_shape(query, chart_type, config, chart_name, dashboard_items, filters, card_filters):
+def drilled_shape(query, chart_type, config, chart_name, dashboard_items, filters, card_filters, force=False):
     """The chart this request runs, and what narrows it."""
     check_read_access(query, chart_name)
 
     chart = chart_to_run(chart_type, query, config, chart_name)
     adhoc_filters = route_filters(dashboard_items, chart_name, filters) if chart_name else None
+    adhoc_filters = chart.take_dashboard_period(adhoc_filters)
+    chart.take_auto_grain(adhoc_filters, force=force)
     adhoc_filters = route_card_filters(chart.name, card_filters, adhoc_filters) if chart_name else None
     return chart, adhoc_filters
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { emptyResult } from '../../query/helpers'
 import { ROW_HEIGHT } from '../../dashboard/grid_placement'
 import type { NumberChartConfig } from '../../types/chart.types'
-import { numberChart, loadedComponent, type NumberChartSpec } from './fixtures'
+import { numberChart, type NumberChartSpec } from './fixtures'
 import { defaultComparisonLabel, numberCardRows } from './number'
 import { adaptChart, rendersOwnCards } from './index'
 import NumberCards from '../components/NumberCards.vue'
@@ -15,21 +15,13 @@ function adapt(spec: NumberChartSpec) {
 
 const cardsOf = (spec: NumberChartSpec) => adapt(spec).props.cards
 
-/** A result column read as a measure, the way a target column is named. */
-const measureNamed = (name: string) => ({
-	column_name: name,
-	data_type: 'Decimal' as const,
-	aggregation: 'sum' as const,
-	measure_name: name,
-})
-
 const monthly = { name: 'created_at', type: 'Datetime', granularity: 'month' } as const
 
 const revenue = { name: 'Revenue', readings: [12300] }
 
 describe('a Number Chart with several values', () => {
 	// @feature charts.type-number
-	it('previews every reading, one card behind each of them', async () => {
+	it('previews every reading, one card behind each of them', () => {
 		// What the workbook editor renders: the chart states three readings, so all
 		// three stand side by side. It renders no chrome — the card around it is the
 		// one every other chart type gets.
@@ -41,7 +33,7 @@ describe('a Number Chart with several values', () => {
 			],
 		})
 
-		expect(await loadedComponent(component)).toBe(NumberCards)
+		expect(component).toBe(NumberCards)
 		expect(props.cards.map((card: any) => card.title)).toEqual(['Revenue', 'Profit', 'Items'])
 		expect(props.cards.map((card: any) => card.value)).toEqual([100, 40, 7])
 	})
@@ -56,6 +48,24 @@ describe('a Number Chart with several values', () => {
 
 		const cell = adapt({ values: [{ name: 'Revenue', readings: [100] }], reading: 'Revenue' })
 		expect(cell.props.preview).toBe(false)
+	})
+
+	// @feature desk.number-card-island
+	it('shows only the first reading where the host draws the card', () => {
+		// What `ChartIsland` renders in a desk Number Card.
+		const spec = {
+			values: [
+				{ name: 'Revenue', readings: [100] },
+				{ name: 'Profit', readings: [40] },
+			],
+		}
+		const one = adaptChart({ ...numberChart(spec), card: false })!.props
+		expect(one.cards.map((card: any) => [card.title, card.card])).toEqual([['Revenue', false]])
+		expect(one.preview).toBe(false)
+
+		const all = adapt(spec).props
+		expect(all.cards.map((card: any) => card.title)).toEqual(['Revenue', 'Profit'])
+		expect(all.preview).toBe(true)
 	})
 
 	// @feature charts.number-readings
@@ -266,7 +276,7 @@ describe('the comparison', () => {
 			window: { span: 'last 3 months' },
 		})[0]
 		expect(span.delta).toBe(50)
-		expect(span.deltaCaption).toBe('vs same period 3 months ago')
+		expect(span.deltaCaption).toBe('vs previous 3 months')
 
 		const grain = cardsOf({ values: [asked], period: monthly, window: { grain: 'month' } })[0]
 		expect(grain.delta).toBe(50)
@@ -298,7 +308,7 @@ describe('the comparison', () => {
 	// @feature charts.number-comparison
 	it('says what it would have compared against when that window came back empty', () => {
 		// The question stands — the card asked it and the server ran it — so the
-		// caption prints with no figure in front of it.
+		// caption prints with a dash where the figure would be.
 		const card = cardsOf({
 			values: [{ name: 'Revenue', readings: [300], comparison: previousPeriod }],
 			period: { name: 'created_at', type: 'Datetime' },
@@ -306,7 +316,7 @@ describe('the comparison', () => {
 			comparisonRows: { previous: null },
 		})[0]
 		expect(card.delta).toBeNull()
-		expect(card.deltaCaption).toBe('vs same period last month')
+		expect(card.deltaCaption).toBe('— vs same period last month')
 	})
 
 	// @feature charts.number-comparison
@@ -324,89 +334,22 @@ describe('the comparison', () => {
 		expect(card.deltaCaption).toBeUndefined()
 	})
 
-	// @feature charts.number-comparison
-	it('measures against a fixed number, and calls it the target when unworded', () => {
-		const card = cardsOf({
-			values: [
-				{
-					name: 'Revenue',
-					readings: [300],
-					comparison: { source: 'constant', value: 250 },
-				},
-			],
-		})[0]
-		expect(card.delta).toBe(20)
-		expect(card.deltaCaption).toBe('vs target')
-	})
-
-	// @feature charts.number-comparison
-	it('measures against a column, read off the row the reading came from', () => {
-		const card = cardsOf({
-			values: [
-				{
-					name: 'Revenue',
-					readings: [100, 300],
-					target: [500, 400],
-					comparison: { source: 'measure', measure: measureNamed('Revenue_target') },
-				},
-			],
-		})[0]
-		expect(card.delta).toBe(-25)
-	})
-
 	// @feature charts.number-comparison-show
-	it("states the gap in the value's own units when asked for a difference", () => {
-		// The gap is money, so it shows the money sign the reading shows.
+	it('states the change from the period before as a difference when asked', () => {
 		const card = cardsOf({
 			values: [
 				{
 					name: 'Revenue',
-					readings: [300],
+					readings: [200, 300],
 					prefix: '$',
-					comparison: { source: 'constant', value: 400, show: 'delta', label: 'vs plan' },
+					comparison: { source: 'previous', show: 'delta' },
 				},
 			],
+			period: monthly,
 		})[0]
-		expect(card.delta).toBe(-100)
+		expect(card.delta).toBe(100)
 		expect(card.deltaPrefix).toBe('$')
-		expect(card.deltaSuffix).toBeUndefined()
-		expect(card.deltaCaption).toBe('vs plan')
-	})
-
-	// @feature charts.number-comparison-show
-	it('leaves the unit off the gap, because the value line already shows it', () => {
-		// The card reads "67 days / 45 days": a third "days" on the delta row
-		// says nothing and pushes the caption out of the card.
-		const card = cardsOf({
-			values: [
-				{
-					name: 'Days of Inventory',
-					readings: [67],
-					suffix: ' days',
-					comparison: { source: 'constant', value: 97, show: 'delta', label: 'vs plan' },
-				},
-			],
-		})[0]
-		expect(card.suffix).toBe(' days')
-		expect(card.delta).toBe(-30)
-		expect(card.deltaSuffix).toBeUndefined()
-	})
-
-	// @feature charts.number-comparison-show
-	it("prints a percent measure's gap in points, not percent", () => {
-		// 42% against a 42.8% target is a gap of 0.8 points, not -0.8%.
-		const card = cardsOf({
-			values: [
-				{
-					name: 'Margin',
-					readings: [0.42],
-					percent: true,
-					comparison: { source: 'constant', value: 0.428, show: 'delta' },
-				},
-			],
-		})[0]
-		expect(card.delta).toBeCloseTo(-0.8)
-		expect(card.deltaSuffix).toBe(' pts')
+		expect(card.deltaCaption).toBe('vs previous month')
 	})
 
 	// @feature charts.number-comparison charts.number-negative-is-better
@@ -454,28 +397,143 @@ describe('the comparison', () => {
 			})[0].delta,
 		).toBeNull()
 		// A change from zero has no percentage.
-		expect(
-			cardsOf({
-				values: [
-					{ name: 'Revenue', readings: [0, 300], comparison: { source: 'previous' } },
-				],
-				period: monthly,
-			})[0].delta,
-		).toBeNull()
-	})
-
-	// @feature charts.number-comparison
-	it('shows no delta row when the comparison names no number to hold the reading against', () => {
-		const card = cardsOf({
-			values: [{ name: 'Revenue', readings: [300], comparison: { source: 'constant' } }],
+		const fromZero = cardsOf({
+			values: [
+				{
+					name: 'Revenue',
+					readings: [0, 300],
+					comparison: { source: 'previous', label: 'vs last FY' },
+				},
+			],
+			period: monthly,
 		})[0]
-		expect(card.delta).toBeUndefined()
-		expect(card.deltaCaption).toBeUndefined()
+		expect(fromZero.delta).toBeNull()
+		expect(fromZero.deltaCaption).toBe('— vs last FY')
 	})
 
 	// @feature charts.number-comparison
 	it('states none at all on a value that compares nothing', () => {
 		const card = cardsOf({ values: [{ name: 'Revenue', readings: [200, 300] }] })[0]
+		expect(card.delta).toBeUndefined()
+		expect(card.deltaCaption).toBeUndefined()
+	})
+})
+
+describe('the gap to the target', () => {
+	// @feature charts.number-target-gap
+	it('prints a miss as a fall, a share of the target, and calls it the target', () => {
+		// 112 against 120 fell 8 short: (112 - 120) / 120.
+		const card = cardsOf({
+			values: [{ name: 'Tickets', readings: [112], targetValue: 120, targetGap: 'change' }],
+		})[0]
+		expect(card.target).toBe(120)
+		expect(card.delta).toBeCloseTo(-6.67, 2)
+		expect(card.deltaSuffix).toBe('%')
+		expect(card.deltaCaption).toBe('vs target')
+	})
+
+	// @feature charts.number-target-gap charts.number-negative-is-better
+	it('colors a fall below the target as better where a fall is better', () => {
+		const card = cardsOf({
+			values: [
+				{
+					name: 'Cost',
+					readings: [90],
+					targetValue: 100,
+					targetGap: 'change',
+					negativeIsBetter: true,
+				},
+			],
+		})[0]
+		expect(card.delta).toBe(-10)
+		expect(card.negativeIsBetter).toBe(true)
+	})
+
+	// @feature charts.number-target-gap
+	it('measures against a target column, read off the row the reading came from', () => {
+		const card = cardsOf({
+			values: [
+				{
+					name: 'Revenue',
+					readings: [100, 300],
+					target: [500, 250],
+					targetColumn: true,
+					targetGap: 'change',
+				},
+			],
+		})[0]
+		expect(card.delta).toBe(20)
+	})
+
+	// @feature charts.number-target-gap
+	it("states the gap in the value's own units when asked for a difference", () => {
+		// The gap is money, so it shows the money sign the reading shows.
+		const card = cardsOf({
+			values: [
+				{
+					name: 'Revenue',
+					readings: [300],
+					prefix: '$',
+					targetValue: 400,
+					targetGap: 'delta',
+					targetLabel: 'vs plan',
+				},
+			],
+		})[0]
+		expect(card.delta).toBe(-100)
+		expect(card.deltaPrefix).toBe('$')
+		expect(card.deltaSuffix).toBeUndefined()
+		expect(card.deltaCaption).toBe('vs plan')
+	})
+
+	// @feature charts.number-target-gap
+	it('leaves the unit off the gap, because the value line already shows it', () => {
+		// The card reads "67 days / 97 days": a third "days" on the delta row
+		// says nothing and pushes the caption out of the card.
+		const card = cardsOf({
+			values: [
+				{
+					name: 'Days of Inventory',
+					readings: [67],
+					suffix: ' days',
+					targetValue: 97,
+					targetGap: 'delta',
+				},
+			],
+		})[0]
+		expect(card.suffix).toBe(' days')
+		expect(card.delta).toBe(-30)
+		expect(card.deltaSuffix).toBeUndefined()
+	})
+
+	// @feature charts.number-target-gap
+	it("prints a percent measure's gap in points, not percent", () => {
+		// 42% against a 42.8% target is a gap of 0.8 points, not -0.8%.
+		const card = cardsOf({
+			values: [
+				{
+					name: 'Margin',
+					readings: [0.42],
+					percent: true,
+					targetValue: 0.428,
+					targetGap: 'delta',
+				},
+			],
+		})[0]
+		expect(card.delta).toBeCloseTo(-0.8)
+		expect(card.deltaSuffix).toBe(' pts')
+	})
+
+	// @feature charts.number-target-gap
+	it('prints no delta row for a target that prints no gap, or names no number', () => {
+		expect(
+			cardsOf({ values: [{ name: 'Revenue', readings: [300], targetValue: 400 }] })[0]
+				.deltaCaption,
+		).toBeUndefined()
+
+		const input = numberChart({ values: [{ name: 'Revenue', readings: [300] }] })
+		;(input.config as NumberChartConfig).number_column_options[0].target = { gap: 'change' }
+		const card = adaptChart(input)!.props.cards[0]
 		expect(card.delta).toBeUndefined()
 		expect(card.deltaCaption).toBeUndefined()
 	})
@@ -498,6 +556,25 @@ describe('a card with both a target and a comparison', () => {
 		expect(card.target).toBe(400)
 		expect(card.delta).toBe(50)
 		expect(card.deltaCaption).toBe('vs last month')
+	})
+
+	// @feature charts.number-target-gap
+	it('gives the one delta row to the comparison, not the gap to the target', () => {
+		const card = cardsOf({
+			values: [
+				{
+					name: 'Revenue',
+					readings: [200, 300],
+					targetValue: 400,
+					targetGap: 'change',
+					comparison: { source: 'previous' },
+				},
+			],
+			period: monthly,
+		})[0]
+		expect(card.target).toBe(400)
+		expect(card.delta).toBe(50)
+		expect(card.deltaCaption).toBe('vs previous month')
 	})
 })
 
@@ -567,6 +644,63 @@ describe('the sparkline', () => {
 	})
 })
 
+describe('the progress bar', () => {
+	const progressOf = (value: NumberChartSpec['values'][number]) =>
+		cardsOf({ values: [{ progress: true, ...value }] })[0].progress
+
+	// @feature charts.number-progress
+	it('fills to how far the reading has come towards its target, in the color the reading chose', () => {
+		expect(
+			progressOf({
+				name: 'Revenue',
+				readings: [300],
+				targetValue: 400,
+				progressColor: '#2490EF',
+			}),
+		).toEqual({ value: 75, color: '#2490EF' })
+	})
+
+	// @feature charts.number-progress
+	it('fills in the reading’s own color when the bar names none', () => {
+		const reading = { name: 'Revenue', readings: [300], targetValue: 400, color: '#E86C13' }
+		expect(progressOf(reading)?.color).toBe('#E86C13')
+		expect(progressOf({ ...reading, progressColor: '#2490EF' })?.color).toBe('#2490EF')
+	})
+
+	// @feature charts.number-progress
+	it('fills a percent reading out of 100% when it aims at nothing', () => {
+		// The Measure holds the fraction, so 0.42 is 42 of the 100 it is out of.
+		expect(progressOf({ name: 'CPU', readings: [0.42], percent: true })?.value).toBeCloseTo(42)
+	})
+
+	// @feature charts.number-progress
+	it('measures a percent reading against its target when it names one', () => {
+		expect(
+			progressOf({ name: 'SLA', readings: [0.42], percent: true, targetValue: 0.5 })?.value,
+		).toBeCloseTo(84)
+	})
+
+	// @feature charts.number-progress
+	it('draws none for a reading with nothing to come towards', () => {
+		expect(progressOf({ name: 'Orders', readings: [1284] })).toBeUndefined()
+		expect(
+			progressOf({ name: 'Revenue', readings: [300], target: [null], targetColumn: true }),
+		).toBeUndefined()
+	})
+
+	// @feature charts.number-progress
+	it('is drawn only for the readings that turn it on', () => {
+		const cards = cardsOf({
+			values: [
+				{ name: 'Revenue', readings: [300], targetValue: 400, progress: true },
+				{ name: 'CPU', readings: [0.42], percent: true },
+			],
+		})
+		expect(cards[0].progress).toEqual({ value: 75 })
+		expect(cards[1].progress).toBeUndefined()
+	})
+})
+
 describe('drilling into a reading', () => {
 	// @feature charts.drill-segment
 	it('names the value the reader pointed at, and the row it was read off', () => {
@@ -614,9 +748,44 @@ describe('the rows a Number cell takes', () => {
 		).toBe(5)
 	})
 
+	// @feature dashboard.cell-height-rule charts.number-target-gap
+	it('adds the delta row for a reading that prints its gap to a target', () => {
+		expect(rowsFor({ values: [{ ...revenue, targetValue: 400, targetGap: 'change' }] })).toBe(5)
+	})
+
 	// @feature dashboard.cell-height-rule
 	it('adds the sparkline band under that, compared or not', () => {
 		expect(rowsFor({ values: [revenue], period: monthly, sparkline: true })).toBe(7)
+	})
+
+	// @feature dashboard.cell-height-rule
+	it('adds the progress bar for a reading with a target or a percent, and none without', () => {
+		expect(rowsFor({ values: [{ ...revenue, targetValue: 400, progress: true }] })).toBe(5)
+		expect(rowsFor({ values: [{ ...revenue, percent: true, progress: true }] })).toBe(5)
+		expect(rowsFor({ values: [{ ...revenue, progress: true }] })).toBe(4)
+		expect(rowsFor({ values: [{ ...revenue, targetValue: 400 }] })).toBe(4)
+	})
+
+	// @feature dashboard.cell-height-rule
+	it('adds no progress bar for a target that names no number yet', () => {
+		// Picking "Measure" as the target writes one with no column until the
+		// author picks it, and the card draws no bar for it.
+		for (const target of [
+			{
+				measure: {
+					column_name: '',
+					data_type: 'Decimal',
+					measure_name: '',
+					aggregation: '',
+				},
+			},
+			{ value: null },
+		]) {
+			const spec: NumberChartSpec = { values: [{ ...revenue, progress: true }] }
+			const config = numberChart(spec).config as NumberChartConfig
+			config.number_column_options[0].target = target as any
+			expect(numberCardRows(config)).toBe(4)
+		}
 	})
 
 	// @feature dashboard.cell-height-rule
@@ -626,12 +795,15 @@ describe('the rows a Number cell takes', () => {
 
 	// @feature dashboard.cell-height-rule
 	it('leaves every card less than a row of slack', () => {
-		// What picks the row height: the three heights the card has, and how much
-		// of the last row each of them wastes.
+		// What picks the row height: the heights the card has, with and without a
+		// progress bar, and how much of the last row each of them wastes.
 		for (const [rows, height] of [
 			[4, 84.55],
 			[5, 108.1],
 			[7, 148.1],
+			[5, 96.55],
+			[6, 120.1],
+			[8, 160.1],
 		]) {
 			expect(rows * ROW_HEIGHT).toBeGreaterThanOrEqual(height)
 			expect(rows * ROW_HEIGHT - height).toBeLessThan(ROW_HEIGHT)

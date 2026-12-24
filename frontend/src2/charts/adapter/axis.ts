@@ -14,7 +14,7 @@ import type {
 } from 'frappe-ui/charts'
 import type { Component } from 'vue'
 import { toNumber } from '../../helpers'
-import { FIELDTYPES, isCalendarDateType } from '../../helpers/constants'
+import { AUTO_GRANULARITY, FIELDTYPES, isCalendarDateType } from '../../helpers/constants'
 import { getFormattedDate } from '../../query/helpers'
 import type {
 	MixedChartConfig,
@@ -27,7 +27,12 @@ import type {
 } from '../../types/chart.types'
 import type { Dimension, QueryResultRow } from '../../types/query.types'
 import { hasBarsOnBothAxes } from '../helpers'
-import { numberFormatter, type NumberFormatter } from '../number_format'
+import {
+	axisFormatter,
+	axisTickFormatter,
+	numberFormatter,
+	type NumberFormatter,
+} from '../number_format'
 import type { ChartAdapterInput, ChartFiller } from './types'
 
 // Bar, Line and Row. One family, because they differ in two values: the mark an
@@ -100,13 +105,14 @@ function adaptAxisChart(
 	const onRight = (column: string) => seriesByColumn.get(column)?.align === 'Right'
 	const right = columns.filter(onRight)
 
+	const { plotted, resultRowOf } = blankMissingCategories(dimension, x, input.result.rows)
 	const props: BarChartProps = {
 		title: input.title,
 		subtitle: input.description,
-		data: input.result.rows,
+		data: plotted,
 		x,
 		y: columns.filter((column) => !onRight(column)),
-		xAxis: xAxisFor(dimension),
+		xAxis: xAxisFor(dimension, x, input.result.rows),
 	}
 	if (right.length) props.y2 = right
 	if (horizontal) props.horizontal = true
@@ -117,14 +123,22 @@ function adaptAxisChart(
 	// One formatter per axis, not per series: v2 prints a value against the axis
 	// it is read on, and an axis has one scale. The first series plotted on it
 	// says how that scale reads.
-	const primary = numberFormatter(config, measureOn(config, 'Left'), input.result.rows)
-	props.yAxis = valueAxisFor(y_axis, stacking === 'normalized', primary)
+	const leftMeasure = measureOn(config, 'Left')
+	const primary = axisFormatter(config, leftMeasure, input.result.rows)
+	props.yAxis = {
+		...valueAxisFor(y_axis, stacking === 'normalized', primary),
+		echartOptions: ticksOf(axisTickFormatter(config, leftMeasure, input.result.rows)),
+	}
 
 	const rightMeasure = measureOn(config, 'Right')
 	const secondary = rightMeasure
-		? numberFormatter(config, rightMeasure, input.result.rows)
+		? axisFormatter(config, rightMeasure, input.result.rows)
 		: undefined
-	if (secondary) props.y2Axis = { format: secondary }
+	if (secondary)
+		props.y2Axis = {
+			format: secondary,
+			echartOptions: ticksOf(axisTickFormatter(config, rightMeasure, input.result.rows)),
+		}
 
 	// The form asks the same question of each Series, so a line is drawn exactly
 	// where a toggle offers one.
@@ -183,10 +197,29 @@ function adaptAxisChart(
 			// back onto the result.
 			select: (event: ChartDatapointEvent) => ({
 				column: event.name,
-				row: event.row,
+				row: resultRowOf(event.row),
 			}),
 		},
 	}
+}
+
+/**
+ * The rows a category axis plots. echarts labels a null category "null", so a
+ * missing one is plotted blank. A drill reads the result's own row, which still
+ * holds the null.
+ */
+function blankMissingCategories(dimension: Dimension, x: string, rows: QueryResultRow[]) {
+	const resultRows = new Map<QueryResultRow, QueryResultRow>()
+	const plotted =
+		xAxisTypeFor(dimension) === 'category'
+			? rows.map((row) => {
+					if (row[x] !== null && row[x] !== undefined) return row
+					const blank = { ...row, [x]: '' }
+					resultRows.set(blank, row)
+					return blank
+			  })
+			: rows
+	return { plotted, resultRowOf: (row: QueryResultRow) => resultRows.get(row) ?? row }
 }
 
 /**
@@ -316,19 +349,41 @@ function stackingFor(
 	return undefined
 }
 
-function xAxisFor(dimension: Dimension): ChartXAxisOptions {
-	if (FIELDTYPES.NUMBER.includes(dimension.data_type)) return { type: 'value' }
-	if (!isCalendarDateType(dimension.data_type)) return { type: 'category' }
+function xAxisTypeFor(dimension: Dimension): 'category' | 'time' | 'value' {
+	if (FIELDTYPES.NUMBER.includes(dimension.data_type)) return 'value'
+	if (!isCalendarDateType(dimension.data_type)) return 'category'
+	return 'time'
+}
 
-	const axis: ChartXAxisOptions = { type: 'time' }
-	// The one grain a fiscal calendar adds and a plain one has no name for. It is
-	// the reader's own year boundary, so Insights prints it.
-	if (dimension.granularity === 'fiscal_year') {
-		axis.format = (value: any) => getFormattedDate(value, 'fiscal_year')
-	} else if (dimension.granularity) {
-		axis.timeGrain = dimension.granularity as TimeGrain
+function xAxisFor(dimension: Dimension, x: string, rows: QueryResultRow[]): ChartXAxisOptions {
+	const type = xAxisTypeFor(dimension)
+	if (type !== 'time') return { type }
+
+	// The two grains a fiscal calendar adds and a plain one has no name for. They
+	// follow the reader's own year boundary, so Insights prints them. echarts ticks
+	// a year or a quarter at calendar boundaries, months from a fiscal one's start,
+	// so the ticks sit on the rows instead.
+	if (dimension.granularity === 'fiscal_year' || dimension.granularity === 'fiscal_quarter') {
+		const granularity = dimension.granularity
+		const format = (value: any) => getFormattedDate(value, granularity)
+		const periods = rows.map((row) => row[x])
+		return {
+			type,
+			timeGrain: granularity === 'fiscal_year' ? 'year' : 'quarter',
+			format,
+			echartOptions: {
+				axisLabel: { customValues: periods, formatter: format },
+				axisTick: { customValues: periods },
+			},
+		}
 	}
-	return axis
+	// `auto` is a grain only the server can resolve. The chart read swaps in the
+	// one it grouped by (`withServerGrain`), so an `auto` left here has no rows
+	// that say it
+	if (dimension.granularity && dimension.granularity !== AUTO_GRANULARITY) {
+		return { type, timeGrain: dimension.granularity as TimeGrain }
+	}
+	return { type }
 }
 
 /**
@@ -359,6 +414,15 @@ function valueAxisFor(
 	if (typeof y_axis?.min === 'number') axis.min = y_axis.min
 	if (typeof y_axis?.max === 'number') axis.max = y_axis.max
 	return axis
+}
+
+/**
+ * The tick labels of a value axis. v2 prints them with the axis's `format`, which
+ * is also what its tooltip prints, so the shortened ticks go in as an echarts
+ * label formatter, which wins over `format` for the ticks alone.
+ */
+export function ticksOf(format: NumberFormatter) {
+	return { axisLabel: { formatter: (value: any) => format(Number(value)) } }
 }
 
 /**
@@ -576,6 +640,8 @@ function trendLinesFor(
 				show: true,
 				position: 'insideEndTop',
 				formatter: () => label,
+				// echarts' default ink is near-black, unread on a dark plot
+				color: tokens?.dataLabel,
 				fontSize: DATA_LABEL_FONT_SIZE,
 				backgroundColor: tokens
 					? `color-mix(in srgb, ${tokens.backdrop} ${LABEL_PLATE_OPACITY}%, transparent)`
@@ -704,9 +770,7 @@ export function takesTrendLine(
 ): boolean {
 	if (plottedXAxisType(config.x_axis?.dimension, horizontal) === 'category') return false
 	// the chart's own stack, which v2 is handed, reads every Series it holds
-	const stacked = Boolean(
-		stackingFor(config.y_axis, hasBarsOnBothAxes(config.y_axis?.series, mark, horizontal)),
-	)
+	const stacked = isStacked(config, mark, horizontal)
 	const all = (config.y_axis?.series || []).filter((s) => s.measure?.measure_name)
 	const own = markOf(config, series, mark, horizontal)
 	const others = all
@@ -717,6 +781,23 @@ export function takesTrendLine(
 	// changes it, so a split always counts as stacked.
 	if (config.split_by?.dimension?.column_name) others.push(own)
 	return !stacksWithAnother(stacked, own, others)
+}
+
+/** Whether the chart is handed to v2 stacked, whatever flags the config saved. */
+export function isStacked(config: MixedChartConfig, mark: ChartMark, horizontal: boolean): boolean {
+	const barsOnBothAxes = hasBarsOnBothAxes(config.y_axis?.series, mark, horizontal)
+	return Boolean(stackingFor(config.y_axis, barsOnBothAxes))
+}
+
+/** Whether a stack changes anything: v2 never stacks a line. */
+export function plotsStackable(
+	config: MixedChartConfig,
+	mark: ChartMark,
+	horizontal: boolean,
+): boolean {
+	return (config.y_axis?.series || []).some(
+		(series) => markOf(config, series, mark, horizontal) !== 'line',
+	)
 }
 
 /**
@@ -765,7 +846,7 @@ function plottedXAxisType(
 	dimension: Dimension | undefined,
 	horizontal: boolean,
 ): 'category' | 'time' | 'value' {
-	const type = dimension ? xAxisFor(dimension).type || 'category' : 'category'
+	const type = dimension ? xAxisTypeFor(dimension) : 'category'
 	return type === 'value' && horizontal ? 'category' : type
 }
 

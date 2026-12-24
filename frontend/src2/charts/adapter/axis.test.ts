@@ -3,12 +3,14 @@ import { BarChart, LineChart, type ChartTokens } from 'frappe-ui/charts'
 import { describe, expect, it } from 'vitest'
 import type { ReferenceLine } from '../../types/chart.types'
 import { fitLine, takesTrendLine } from './axis'
-import { normalizeChartConfig } from '../helpers'
+import { normalizeChartConfig, setStack } from '../helpers'
 import { adaptChart } from './index'
 import { axisChart, type AxisChartSpec } from './fixtures'
 import { buildAxisChartOption } from '../../../node_modules/frappe-ui/src/charts/axisChartOptions'
+import { applyAxisFormatters } from '../../../node_modules/frappe-ui/src/charts/axisFormat'
 import { normalizeAxisChartProps } from '../../../node_modules/frappe-ui/src/charts/seriesData'
 import { resolveChartTokens } from '../../../node_modules/frappe-ui/src/charts/tokens'
+import session from '../../session'
 
 // Everything here asserts on the props a chart is handed. What echarts renders
 // from them is v2's concern, and v2 tests it.
@@ -81,7 +83,64 @@ describe('the three axis types', () => {
 	})
 })
 
+const fiscalYear = {
+	name: 'order_date',
+	type: 'Date' as const,
+	granularity: 'fiscal_year' as const,
+}
+
+/** The axis labels echarts draws from the option frappe-ui builds of `props`. */
+function drawnLabels(props: any, axis: 'xAxis' | 'yAxis' = 'xAxis'): string[] {
+	const tokens = resolveChartTokens()
+	const normalized = normalizeAxisChartProps(props)
+	// the formatters go on the way `useAxisChart` puts them on
+	const option = buildAxisChartOption(
+		applyAxisFormatters({ ...normalized.config, type: 'line' }, normalized.format),
+		{ tokens, hiddenSeries: [], width: 600, format: normalized.format },
+	)
+	const chart = echarts.init(null as any, null as any, {
+		renderer: 'svg',
+		ssr: true,
+		width: 600,
+		height: 400,
+	})
+	chart.setOption({ ...option, animation: false })
+	const labels = (chart as any)
+		.getModel()
+		.getComponent(axis)
+		.axis.getViewLabels()
+		.map((label: any) => label.formattedLabel)
+	chart.dispose()
+	return labels
+}
+
 describe('the category axis', () => {
+	// @feature charts.every-type-draws-what-the-result-holds
+	it('draws a missing category as a blank label, not "null"', () => {
+		const props = propsOf({
+			type: 'Bar',
+			dimension: 'department',
+			measures: ['amount'],
+			categories: ['Sales', null],
+		})
+
+		expect(drawnLabels(props)).toEqual(['Sales', ''])
+	})
+
+	// @feature charts.every-type-draws-what-the-result-holds
+	it('drills into a missing category as the null it is', () => {
+		const filler = adapt({
+			type: 'Bar',
+			dimension: 'department',
+			measures: ['amount'],
+			categories: ['Sales', null],
+		})
+		const plotted = (filler.props as any).data[1]
+		const target = (filler.drillDown as any).select({ name: 'amount', row: plotted })
+
+		expect(target.row.department).toBeNull()
+	})
+
 	// @feature charts.x-axis
 	it('reads a text Dimension as categories', () => {
 		expect(propsOf({ type: 'Bar', dimension: 'region', measures: ['revenue'] }).xAxis).toEqual({
@@ -100,15 +159,59 @@ describe('the category axis', () => {
 		).toEqual({ type: 'time', timeGrain: 'month' })
 	})
 
+	// @feature charts.auto-grain
+	it('hands the renderer no grain for an Auto axis no answer resolved', () => {
+		expect(
+			propsOf({
+				type: 'Line',
+				dimension: { name: 'order_date', type: 'Date', granularity: 'auto' },
+				measures: ['revenue'],
+			}).xAxis,
+		).toEqual({ type: 'time' })
+	})
+
 	// @feature charts.x-axis
-	it('prints a fiscal year itself, which a plain calendar has no grain for', () => {
+	it('reads a fiscal year as a timeline, printed with its own label', () => {
 		const xAxis = propsOf({
 			type: 'Line',
-			dimension: { name: 'order_date', type: 'Date', granularity: 'fiscal_year' },
+			dimension: fiscalYear,
 			measures: ['revenue'],
 		}).xAxis
-		expect(xAxis.timeGrain).toBeUndefined()
+		expect(xAxis.type).toBe('time')
 		expect(xAxis.format('2026-06-01')).toMatch(/^FY /)
+	})
+
+	// @feature charts.x-axis
+	it('ticks each fiscal year once, at its own row', () => {
+		const years = ['2024-04-01', '2025-04-01', '2026-04-01']
+		const props = propsOf({
+			type: 'Line',
+			dimension: fiscalYear,
+			measures: ['revenue'],
+			categories: years,
+			readings: { revenue: [1, 2, 3] },
+		})
+		const { axisLabel, axisTick } = props.xAxis.echartOptions
+		expect(axisLabel.customValues).toEqual(years)
+		expect(axisTick.customValues).toEqual(years)
+		expect(drawnLabels(props)).toEqual(years.map((year) => props.xAxis.format(year)))
+		expect(new Set(drawnLabels(props)).size).toBe(3)
+	})
+
+	// @feature charts.x-axis
+	it('leaves a missing fiscal year a gap, not a tick', () => {
+		const props = propsOf({
+			type: 'Line',
+			dimension: fiscalYear,
+			measures: ['revenue'],
+			categories: ['2023-04-01', '2025-04-01'],
+			readings: { revenue: [1, 3] },
+		})
+		expect(props.xAxis.echartOptions.axisTick.customValues).toEqual([
+			'2023-04-01',
+			'2025-04-01',
+		])
+		expect(drawnLabels(props)).toHaveLength(2)
 	})
 
 	// @feature charts.x-axis
@@ -379,9 +482,9 @@ describe('the value axis', () => {
 		})
 		expect(props.stacked).toBe('normalized')
 		// The axis shows a percentage now, so a bound set for the raw magnitude
-		// would cut the plot off. What is left is the formatter, which every axis
+		// would cut the plot off. What is left is the formatters, which every axis
 		// has.
-		expect(Object.keys(props.yAxis)).toEqual(['format'])
+		expect(Object.keys(props.yAxis)).toEqual(['format', 'echartOptions'])
 	})
 
 	// @feature charts.axis-min-max
@@ -399,7 +502,7 @@ describe('the value axis', () => {
 		// A bound nobody set is no bound: echarts fits the axis to the data, and a
 		// key holding `undefined` would pin it to nothing.
 		const free = propsOf({ type: 'Bar', dimension: 'region', measures: ['revenue'] }).yAxis
-		expect(Object.keys(free)).toEqual(['format'])
+		expect(Object.keys(free)).toEqual(['format', 'echartOptions'])
 	})
 
 	// @feature charts.bar-stack
@@ -414,6 +517,32 @@ describe('the value axis', () => {
 		).toBe(true)
 	})
 
+	// A Bar switched to a Line keeps the Bar form's flags, and the Line form has no
+	// Normalize or Overlap to clear them with.
+	// @feature charts.line-stack
+	it("stacks a line chart's areas, or unstacks them, whatever the bar options left", () => {
+		const unstacked = axisChart({
+			type: 'Line',
+			dimension: 'region',
+			measures: ['revenue', 'refunds'],
+			area: true,
+			stacked: true,
+			normalized: true,
+		})
+		setStack((unstacked.config as any).y_axis, false)
+		expect(adaptChart(unstacked)?.props.stacked).toBeUndefined()
+
+		const stacked = axisChart({
+			type: 'Line',
+			dimension: 'region',
+			measures: ['revenue', 'refunds'],
+			area: true,
+			overlap: true,
+		})
+		setStack((stacked.config as any).y_axis, true)
+		expect(adaptChart(stacked)?.props.stacked).toBe(true)
+	})
+
 	// @feature charts.axis-min-max
 	it('ignores a bound that is not a number', () => {
 		// a cleared box saved '', which frappe-ui would pin the axis to
@@ -424,7 +553,27 @@ describe('the value axis', () => {
 			min: '' as any,
 			max: '' as any,
 		})
-		expect(Object.keys(props.yAxis)).toEqual(['format'])
+		expect(Object.keys(props.yAxis)).toEqual(['format', 'echartOptions'])
+	})
+
+	// The frappe-ui rebuild printed the ticks through the tooltip's formatter, so a
+	// scale of crores read `4,00,00,000` where it had read `4Cr`.
+	// @feature charts.axis-short-numbers
+	it('prints its ticks shortened and the value it carries in full', () => {
+		const numberFormat = session.site.number_format
+		session.site.number_format = '#,##,###.##'
+		try {
+			const props = propsOf({
+				type: 'Bar',
+				dimension: 'region',
+				measures: ['revenue'],
+				readings: { revenue: [14000000, 40000000] },
+			})
+			expect(drawnLabels(props, 'yAxis')).toEqual(['0', '1Cr', '2Cr', '3Cr', '4Cr'])
+			expect(props.yAxis.format(14000000)).toBe('1,40,00,000')
+		} finally {
+			session.site.number_format = numberFormat
+		}
 	})
 })
 
@@ -869,7 +1018,11 @@ describe('the fit a trend line draws', () => {
 })
 
 describe('a trend line', () => {
-	const tokens = { axisLabel: 'oklch(0.58 0 0)', backdrop: '#242424' } as ChartTokens
+	const tokens = {
+		axisLabel: 'oklch(0.58 0 0)',
+		dataLabel: 'oklch(0.683 0 0)',
+		backdrop: '#242424',
+	} as ChartTokens
 	const month = { name: 'month', type: 'Date' as const, granularity: 'month' as const }
 	const time = (date: string) => new Date(date).getTime()
 	const spec = (overrides: Partial<AxisChartSpec> = {}): AxisChartSpec => ({
@@ -911,6 +1064,7 @@ describe('a trend line', () => {
 							show: true,
 							position: 'insideEndTop',
 							formatter: expect.any(Function),
+							color: 'oklch(0.683 0 0)',
 							fontSize: 11,
 							backgroundColor: 'color-mix(in srgb, #242424 80%, transparent)',
 							padding: [2, 4],
@@ -1176,6 +1330,16 @@ describe('whether a series is offered a trend line', () => {
 		)
 
 	// @feature charts.trend-line
+	it('offers a fiscal-year line a trend line, as a timeline', () => {
+		const config = configOf({
+			type: 'Line',
+			dimension: fiscalYear,
+			measures: [{ name: 'revenue', trendLine: true }],
+		})
+		expect(offered(config, 'line')).toEqual([true])
+	})
+
+	// @feature charts.trend-line
 	it('answers per series, as the adapter draws', () => {
 		expect(offered(configOf({ stacked: true }))).toEqual([true])
 		expect(offered(configOf({ type: 'Line', stacked: true }), 'line')).toEqual([true])
@@ -1341,4 +1505,63 @@ describe('the option frappe-ui builds', () => {
 			chart.dispose()
 		},
 	)
+})
+
+describe('a timeline', () => {
+	// @feature charts.x-axis
+	it('ticks a day timeline only on the days it steps to', () => {
+		// echarts 6.1.0 also ticks one step past each month's last day, a day or
+		// two after the next month starts, and that tick's label hides the
+		// month's. `patches/echarts+6.1.0.patch` drops it.
+		const day = { name: 'day', type: 'Date' as const, granularity: 'day' as const }
+		const end = Date.UTC(2026, 9, 6)
+		const categories = Array.from({ length: 120 }, (_, index) =>
+			new Date(end - (119 - index) * 86_400_000).toISOString().slice(0, 10),
+		)
+		const input = axisChart({
+			type: 'Line',
+			dimension: day,
+			categories,
+			measures: ['revenue'],
+			readings: { revenue: categories.map((_, index) => index) },
+		})
+		const tokens = resolveChartTokens()
+		const props = adaptChart({ ...input, tokens })!.props as any
+		const normalized = normalizeAxisChartProps(props)
+		const option = buildAxisChartOption(
+			{ ...normalized.config, type: 'line' },
+			{ tokens, hiddenSeries: [], width: 600, format: normalized.format },
+		)
+		const chart = echarts.init(null as any, null as any, {
+			renderer: 'svg',
+			ssr: true,
+			width: 600,
+			height: 400,
+		})
+		chart.setOption({ ...option, animation: false })
+
+		const values: number[] = (chart as any)
+			.getModel()
+			.getComponent('xAxis')
+			.axis.scale.getTicks()
+			.map((tick: any) => tick.value)
+		const ticks = values.map((value) => {
+			const date = new Date(value)
+			return `${date.getMonth() + 1}-${date.getDate()}`
+		})
+		chart.dispose()
+		// The first and last tick are the axis ends, which frappe-ui pads past a line's data.
+		expect(values[0]).toBeLessThan(Date.parse(categories[0]))
+		expect(values[values.length - 1]).toBeGreaterThan(end)
+		expect(ticks.slice(1, -1)).toEqual([
+			'6-17',
+			'7-1',
+			'7-17',
+			'8-1',
+			'8-17',
+			'9-1',
+			'9-17',
+			'10-1',
+		])
+	})
 })

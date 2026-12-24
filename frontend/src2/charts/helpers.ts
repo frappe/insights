@@ -1,4 +1,6 @@
 import { AXIS_CHARTS, ChartConfig } from '../types/chart.types'
+import { AUTO_GRANULARITY } from '../helpers/constants'
+import type { ColumnMeasure, ColumnOption, MeasureDataType } from '../types/query.types'
 
 // What a Chart's config needs doing to it before anything reads it. Rendering is
 // not here: the adapter turns a config into chart props, and frappe-ui renders
@@ -25,6 +27,19 @@ export function hasBarsOnBothAxes(
 	return (
 		bars.some((s) => (s?.align || 'Left') === 'Left') && bars.some((s) => s?.align === 'Right')
 	)
+}
+
+/**
+ * `normalize` stacks by itself and `overlap` unstacks, and a Line's form offers
+ * neither, so a flag the Bar form left would outrank the switch.
+ */
+export function setStack(
+	y_axis: { stack?: boolean; normalize?: boolean; overlap?: boolean },
+	on: boolean,
+) {
+	y_axis.stack = on
+	if (on) y_axis.overlap = false
+	else y_axis.normalize = false
 }
 
 // Every chart type reads a fixed set of slots off the config, and the validator and the
@@ -108,6 +123,36 @@ export function ensureConfigSlots(config: any, chart_type: string) {
 	}
 
 	return config
+}
+
+/**
+ * Ready a config for another chart type. Each type reads its own slots, so the
+ * slots of the type left stay as they are, and switching back finds them. A
+ * sort names a column of the rows the old type drew, which an axis chart and
+ * any other type do not share.
+ */
+export function switchChartType(config: any, from: string, to: string) {
+	if (from && AXIS_CHARTS.includes(from) !== AXIS_CHARTS.includes(to)) {
+		config.order_by = []
+	}
+	return ensureConfigSlots(config, to)
+}
+
+/**
+ * What a new chart on a query plots: the query's first measure, if it has one.
+ * A grouped query has one row per group, so counting its rows draws 1 for every
+ * bar. The measure is summed under its own name, as the picker does for a
+ * column that is already a measure.
+ */
+export function firstMeasure(columnOptions: ColumnOption[]): ColumnMeasure | undefined {
+	const column = columnOptions.find((option) => option.is_measure)
+	if (!column) return
+	return {
+		column_name: column.value,
+		data_type: column.data_type as MeasureDataType,
+		aggregation: 'sum',
+		measure_name: column.value,
+	}
 }
 
 /** The single-Dimension slots a config can have, over every chart type. */
@@ -282,4 +327,28 @@ export function getGranularity(dimension_name: string, config: ChartConfig) {
 		(candidate) => candidate.dimension_name === dimension_name,
 	)
 	return dimension?.granularity
+}
+
+/**
+ * The chart as the server ran it: an `auto` date axis at the grain the server
+ * resolved it to, read off the response's `granularity`. The axis, its labels
+ * and a drill from a clicked bucket all read the grain the rows were grouped
+ * by. The config an author edits keeps `auto`, so the next run resolves again.
+ */
+export function withServerGrain<T extends { chart_type: string; config: any }>(
+	chart: T,
+	granularity?: Record<string, string>,
+): T {
+	if (!AXIS_CHARTS.includes(chart.chart_type)) return chart
+	const dimension = chart.config?.x_axis?.dimension
+	if (dimension?.granularity !== AUTO_GRANULARITY) return chart
+	const grain = granularity?.[dimension.dimension_name || dimension.column_name]
+	if (!grain) return chart
+	return {
+		...chart,
+		config: {
+			...chart.config,
+			x_axis: { ...chart.config.x_axis, dimension: { ...dimension, granularity: grain } },
+		},
+	}
 }

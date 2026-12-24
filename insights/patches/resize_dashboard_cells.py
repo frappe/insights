@@ -3,6 +3,8 @@ import math
 
 import frappe
 
+from insights.insights.doctype.insights_chart_v3.chart_query import named_number
+
 PATCH = "insights.patches.resize_dashboard_cells"
 
 OLD_ROW_HEIGHT = 52
@@ -75,9 +77,12 @@ def already_rescaled() -> bool:
     )
 
 
-def number_chart_configs() -> dict[str, dict]:
-    """Every Number chart on the site, by name, with the config naming its readings."""
-    charts = frappe.get_all("Insights Chart v3", filters={"chart_type": "Number"}, fields=["name", "config"])
+def number_chart_configs(workbook: str | None = None) -> dict[str, dict]:
+    """Every Number chart on the site, or in `workbook`, by name, with the config naming its readings."""
+    filters = {"chart_type": "Number"}
+    if workbook:
+        filters["workbook"] = workbook
+    charts = frappe.get_all("Insights Chart v3", filters=filters, fields=["name", "config"])
     configs = {chart.name: frappe.parse_json(chart.config) for chart in charts}
     return {name: config for name, config in configs.items() if isinstance(config, dict)}
 
@@ -168,8 +173,11 @@ def reading_id(reading: dict) -> str:
 
 
 def _compared(config: dict, reading: str | None) -> bool:
-    """Whether the reading prints a delta row."""
-    return bool(_options_of(config, reading).get("comparison"))
+    """Whether the reading prints a delta row: a comparison, or a target that
+    prints its gap."""
+    options = _options_of(config, reading)
+    target = options.get("target") or {}
+    return bool(options.get("comparison") or (target.get("gap") and named_number(target)))
 
 
 def _options_of(config: dict, reading: str | None) -> dict:

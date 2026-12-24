@@ -8,48 +8,109 @@ endpoints are `frappe.whitelist(allow_guest=True)`. The permission controller
 decides who reads what through `visibility`; there is no role check here. A
 guest reads only `Public` content, through the same code path as everyone else.
 
-Every reference goes through `resolve_for_read`, which answers Not Found for a
-missing reference and a refused one alike. Nothing below checks the read again
-or catches its error, because either would reveal which case it was.
+Every reference goes through `resolve_for_read`. It answers Not Found for a
+reference that names nothing, and no access for one the reader may not read.
+Nothing below checks the read again.
 
 Responses include only what rendering needs. Operations, SQL and the queries
 behind a chart never leave the server: the client names the chart, and the
 server decides what runs.
 """
 
+import inspect
+from functools import wraps
+
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 
 from insights.insights.doctype.insights_chart_v3.chart_drill import (
     asks_for_rows,
     drill_data,
-    drill_dimensions,
     drill_rows_export,
     drill_rows_range,
     drill_rows_values,
+    stored_drill_dimensions,
 )
-from insights.insights.doctype.insights_chart_v3.chart_query import config_errors
 from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import (
     can_filter_card,
     card_filter_source,
+    filter_default_value,
     route_filters,
 )
 from insights.not_permitted import answers_refusal
 from insights.permission_user import runs_as
-from insights.permissions import can_copy, can_export, can_read_rows, can_write
-from insights.resolver import CHART, DASHBOARD, may_read, not_found, resolve, resolve_for_read
+from insights.permissions import (
+    InsightsPermissions,
+    can_copy,
+    can_export,
+    can_read_rows,
+    can_write,
+    same_rows_for_every_reader,
+)
+from insights.preview_key import get_preview_key
+from insights.resolver import (
+    CHART,
+    DASHBOARD,
+    dashboard_refusal,
+    may_read,
+    not_found,
+    resolve,
+    resolve_for_read,
+)
 
 QUERY = "Insights Query v3"
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+# Frappe v15 and early v16 limit by IP only. A Frappe that old cannot capture a
+# whole page either, so there the draw refuses before it starts a browser.
+PER_USER = {"user_based": True} if "user_based" in inspect.signature(rate_limit).parameters else {}
+
+# a signed-in reader is one person; a guest's IP may be many
+SIGNED_IN_FACTOR = 10
+
+
+def read_rate_limit(guest_limit: int):
+    """Limit a guest to `guest_limit` calls a minute from one IP.
+
+    A signed-in reader gets ten times that, counted per user, because an office
+    shares one IP. On a Frappe that counts only by IP they are not counted. Nor
+    is the server's own browser drawing a dashboard image, which arrives as
+    Guest with a preview key.
+    """
+
+    def limit():
+        return guest_limit if frappe.session.user == "Guest" else guest_limit * SIGNED_IN_FACTOR
+
+    def decorate(fn):
+        limited = rate_limit(limit=limit, seconds=60, **PER_USER)(fn)
+
+        @wraps(limited)
+        def wrapper(*args, **kwargs):
+            if get_preview_key() or (frappe.session.user != "Guest" and not PER_USER):
+                return fn(*args, **kwargs)
+            return limited(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
+@answers_refusal(dict)
 def get_dashboard(dashboard: str, surface: str | None = None):
     """A dashboard with what a View needs: its layout, and what the reader may do with it.
 
     `surface` names the page the View is on, for the `dashboard_viewed` event.
+
+    A dashboard the reader may read, but on which no chart would run for them,
+    answers only `not_permitted`, with the doctypes its charts need.
     """
     doc = frappe.get_doc(DASHBOARD, resolve_for_read(DASHBOARD, dashboard))
-    doc.track_view(surface)
+    # a preview or an image is drawn by a browser, not viewed by a reader
+    if not get_preview_key():
+        doc.track_view(surface)
     writable = can_write(doc)
     copyable = can_copy(doc)
     items = frappe.parse_json(doc.items) or []
@@ -59,7 +120,7 @@ def get_dashboard(dashboard: str, surface: str | None = None):
     # found", which is not a card state. Its docname would also reveal the
     # refused chart: in a standard workbook, a docname is a readable title.
     # `resolve_for_read` alone decides whether a dashboard with no readable
-    # chart is Not Found. It exempts writers.
+    # chart is refused. It exempts writers.
     charts = charts_on(items)
     readable = {chart.name for chart in charts}
 
@@ -86,7 +147,100 @@ def get_dashboard(dashboard: str, surface: str | None = None):
     }
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(methods=["POST"])
+def get_dashboards() -> list[dict]:
+    """The dashboards this user may open, by title, as the Dashboards list
+    draws its cards: what the app lists for a reader with no Insights role.
+
+    The grants decide, as they do for every View, so an admin gets only what
+    was granted to them. They get no workbook, which they cannot open, the
+    owner by name only, and not who else may open it.
+    """
+    from insights.api.dashboards import DASHBOARD_LIST_FIELDS, _enrich_dashboards
+
+    granted = InsightsPermissions().get_granted(DASHBOARD)
+    if not granted:
+        return []
+
+    dashboards = [
+        dashboard
+        for dashboard in frappe.get_all(
+            DASHBOARD,
+            filters={"name": ("in", granted)},
+            fields=[*DASHBOARD_LIST_FIELDS, "route"],
+            order_by="title asc",
+        )
+        if may_read(frappe.get_cached_doc(DASHBOARD, dashboard.name))
+        and dashboard_refusal(dashboard.name) is None
+    ]
+    _enrich_dashboards(dashboards)
+    for dashboard in dashboards:
+        dashboard.pop("owner")
+        for field in (
+            "workbook",
+            "workbook_title",
+            "shared_with",
+            "shared_with_organization",
+            "visible_to_roles",
+            "is_public",
+            "_liked_by",
+        ):
+            dashboard.pop(field, None)
+    return dashboards
+
+
+@frappe.whitelist(methods=["GET"])
+def get_dashboard_preview(dashboard: str):
+    """A dashboard's preview image, while every reader sees the same rows on it.
+
+    The file belongs to no document, so this is the only way to it
+    (`create_preview_file`). Sharing a dashboard takes its preview away at
+    once, here and in the list (`same_rows_for_every_reader`).
+    """
+    name = resolve_for_read(DASHBOARD, dashboard)
+    preview_image = frappe.db.get_value(DASHBOARD, name, "preview_image")
+    if not preview_image or name not in same_rows_for_every_reader([name]):
+        not_found()
+
+    file = frappe.get_doc("File", {"file_url": preview_image.partition("?")[0], "is_private": 1})
+    frappe.response.update(
+        type="download",
+        display_content_as="inline",
+        filename=file.file_name,
+        filecontent=file.get_content(),
+    )
+
+
+# POST, as every new endpoint: its CSRF token keeps another site from making a
+# signed-in reader's browser start a render here
+@frappe.whitelist(methods=["POST"])
+@rate_limit(limit=10, seconds=60, **PER_USER)
+def get_dashboard_image(dashboard: str, filters: dict | str | None = None, width: int = 1280):
+    """The whole dashboard as the caller sees it, as a JPEG download.
+
+    It shows the caller's rows, under `filters` (filter values keyed by filter
+    name, as a reader sets them), drawn `width` pixels wide. Nothing is stored.
+    Each call starts a browser on the server, so it is rate limited.
+    """
+    width = frappe.utils.cint(width)
+    if not MIN_IMAGE_WIDTH <= width <= MAX_IMAGE_WIDTH:
+        frappe.throw(_("Width must be between {0} and {1} pixels").format(MIN_IMAGE_WIDTH, MAX_IMAGE_WIDTH))
+
+    doc = frappe.get_doc(DASHBOARD, resolve_for_read(DASHBOARD, dashboard))
+    frappe.response.update(
+        type="download",
+        display_content_as="inline",
+        filename=f"{doc.name}.jpg",
+        filecontent=doc.draw(frappe.parse_json(filters) or None, width),
+        content_type="image/jpeg",
+    )
+
+
+MIN_IMAGE_WIDTH, MAX_IMAGE_WIDTH = 320, 2560
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 def get_chart(chart: str, dashboard: str | None = None):
     """A chart's rendering config. The query behind it stays on the server."""
     doc = frappe.get_doc(CHART, resolve_chart(chart, dashboard))
@@ -94,7 +248,8 @@ def get_chart(chart: str, dashboard: str | None = None):
     return {**present_chart(doc), "can_write": can_write(doc)}
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(600)
 @answers_refusal(lambda: {"columns": [], "rows": [], "executed_at": frappe.utils.now()})
 def get_chart_data(
     chart: str,
@@ -117,13 +272,13 @@ def get_chart_data(
     **Not Permitted**: it does not run, and the answer names the doctypes it
     needs.
     """
-    name = resolve_chart(chart, dashboard)
-    doc = frappe.get_doc(CHART, name)
+    doc, adhoc_filters = routed_chart(chart, dashboard, filters, force=force)
 
-    return chart_answer(doc, routed_filters(name, dashboard, filters), card_filters, force, page, order_by)
+    return chart_answer(doc, adhoc_filters, card_filters, force, page, order_by)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 def get_chart_count(
     chart: str,
     dashboard: str | None = None,
@@ -136,13 +291,27 @@ def get_chart_count(
     For readers `can_read_rows` allows. A refusal raises, because the card asks
     for the count only when its data answer allowed it.
     """
-    name = resolve_chart(chart, dashboard)
-    doc = frappe.get_doc(CHART, name)
+    doc, adhoc_filters = routed_chart(chart, dashboard, filters, force=force)
 
-    return doc.count_rows(routed_filters(name, dashboard, filters), card_filters, force=force)
+    return doc.count_rows(adhoc_filters, card_filters, force=force)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep - a reader stops only their own requests
+@read_rate_limit(120)
+def cancel_queries(request_ids: list[str] | str):
+    """Stop the queries the reader's requests `request_ids` run: the reader left
+    the dashboard, changed its filters or reloaded the page.
+
+    The page sends it with `sendBeacon` as it unloads, so the ids may come as a
+    JSON string in a form.
+    """
+    from insights.cancellation import cancel
+
+    cancel(frappe.parse_json(request_ids) or [])
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(30)
 def download_chart_rows(
     chart: str,
     dashboard: str | None = None,
@@ -152,10 +321,9 @@ def download_chart_rows(
     order_by: list | None = None,
 ):
     """Every row behind the pages of `get_chart_data` as a file, under the same filters and sort."""
-    name = resolve_chart(chart, dashboard)
-    doc = frappe.get_doc(CHART, name)
+    doc, adhoc_filters = routed_chart(chart, dashboard, filters)
 
-    return doc.export_rows(format, routed_filters(name, dashboard, filters), card_filters, order_by)
+    return doc.export_rows(format, adhoc_filters, card_filters, order_by)
 
 
 def chart_answer(
@@ -171,7 +339,7 @@ def chart_answer(
     A chart with a missing required setting returns which one, as the Builder
     shows its author, and runs nothing.
     """
-    if errors := config_errors(doc.chart_type, doc.query, frappe.parse_json(doc.config or "{}")):
+    if errors := doc.setup_errors():
         return {"errors": errors}
 
     # present the chart before fetching rows. If a query is saved during the
@@ -205,7 +373,7 @@ def chart_answer(
         # them for the same reason: the menu shows "View rows", and the server
         # decides who may have them
         "drill": {
-            "dimensions": drill_dimensions(doc) if reads_rows else [],
+            "dimensions": stored_drill_dimensions(doc, chart["modified"], force) if reads_rows else [],
             "can_rows": reads_rows,
         },
         "can_filter": can_filter_card(doc.name),
@@ -226,7 +394,8 @@ def chart_answer(
     }
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: {"columns": [], "rows": []})
 def get_drill_data(
     chart: str,
@@ -280,13 +449,12 @@ def get_drill_data(
     """
     check_can_drill()
 
-    name = resolve_chart(chart, dashboard)
-    doc = frappe.get_doc(CHART, name)
+    doc, adhoc_filters = routed_chart(chart, dashboard, filters, drill_stack=drill_stack)
 
     answer = drill_data(
         doc,
         drill_stack,
-        adhoc_filters=routed_filters(name, dashboard, filters),
+        adhoc_filters=adhoc_filters,
         sort=sort,
         find=find,
         page=page,
@@ -298,7 +466,8 @@ def get_drill_data(
     return answer
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(30)
 def download_drill_rows(
     chart: str,
     dashboard: str | None = None,
@@ -315,15 +484,14 @@ def download_drill_rows(
     download row limit. The request includes no more than that one does: the
     chart, the segments, and how to read them.
     """
-    name = resolve_chart(chart, dashboard)
-    doc = frappe.get_doc(CHART, name)
+    doc, adhoc_filters = routed_chart(chart, dashboard, filters, drill_stack=drill_stack)
     if not can_export(doc):
         frappe.throw(_("You are not allowed to download data"), exc=frappe.PermissionError)
 
     return drill_rows_export(
         doc,
         drill_stack,
-        adhoc_filters=routed_filters(name, dashboard, filters),
+        adhoc_filters=adhoc_filters,
         sort=sort,
         find=find,
         format=format,
@@ -331,7 +499,8 @@ def download_drill_rows(
     )
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(list)
 def get_drill_rows_values(
     chart: str,
@@ -341,6 +510,7 @@ def get_drill_rows_values(
     filters: dict | None = None,
     row_filters: list | None = None,
     search_term: str | None = None,
+    granularity: str | None = None,
 ):
     """The values listed by the reader's own filter on a rows level.
 
@@ -350,20 +520,21 @@ def get_drill_rows_values(
     """
     check_can_drill()
 
-    name = resolve_chart(chart, dashboard)
-    doc = frappe.get_doc(CHART, name)
+    doc, adhoc_filters = routed_chart(chart, dashboard, filters, drill_stack=drill_stack)
 
     return drill_rows_values(
         doc,
         drill_stack,
         column,
         search_term=search_term,
-        adhoc_filters=routed_filters(name, dashboard, filters),
+        adhoc_filters=adhoc_filters,
         row_filters=row_filters,
+        granularity=granularity,
     )
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: None)
 def get_drill_rows_range(
     chart: str,
@@ -376,14 +547,13 @@ def get_drill_rows_range(
     """The range shown by a number filter on a rows level, limited like its values."""
     check_can_drill()
 
-    name = resolve_chart(chart, dashboard)
-    doc = frappe.get_doc(CHART, name)
+    doc, adhoc_filters = routed_chart(chart, dashboard, filters, drill_stack=drill_stack)
 
     return drill_rows_range(
         doc,
         drill_stack,
         column,
-        adhoc_filters=routed_filters(name, dashboard, filters),
+        adhoc_filters=adhoc_filters,
         row_filters=row_filters,
     )
 
@@ -399,6 +569,29 @@ def check_can_drill():
         frappe.throw(_("Sign in to see what is behind this chart"), exc=frappe.PermissionError)
 
 
+def routed_chart(
+    chart: str,
+    dashboard: str | None,
+    filters: dict | None,
+    force: bool = False,
+    drill_stack: list | None = None,
+):
+    """The chart a reference names, as the dashboard shows it, and the dashboard
+    filter state routed to it.
+
+    A Number card that states no Period reads the dashboard's span as its own
+    (`take_dashboard_period`), and an `auto` date axis takes the grain that
+    fits the span under those filters (`take_auto_grain`), so every reader below
+    gets that config. A drill keeps the grain the card was drawn at, which its
+    levels carry as `drawn_grain`.
+    """
+    doc = frappe.get_doc(CHART, resolve_chart(chart, dashboard))
+    adhoc_filters = doc.take_dashboard_period(routed_filters(doc.name, dashboard, filters))
+    drawn = next((level.get("drawn_grain") for level in drill_stack or [] if level.get("drawn_grain")), None)
+    doc.take_auto_grain(adhoc_filters, force=force, drawn=drawn)
+    return doc, adhoc_filters
+
+
 def routed_filters(chart: str, dashboard: str | None, filters: dict | None) -> dict | None:
     """Dashboard filter state, routed to the queries behind one card.
 
@@ -409,24 +602,30 @@ def routed_filters(chart: str, dashboard: str | None, filters: dict | None) -> d
     A dashboard routes only the charts on it. A filter's links are not checked
     on save, so a filter on the caller's own dashboard could name any chart and
     any column of its query.
+
+    `chart` is the name `resolve_chart(chart, dashboard)` returned, so the
+    reader may read the dashboard and the chart is on it. Checking that again
+    would run the dashboard's refusal check twice more for one card.
     """
     if not dashboard:
         return None
 
-    resolve_chart(chart, dashboard)
-    items = frappe.db.get_value(DASHBOARD, resolve_for_read(DASHBOARD, dashboard), "items")
+    items = frappe.db.get_value(DASHBOARD, resolve(DASHBOARD, dashboard), "items")
     return route_filters(items, chart, filters)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(list)
 def get_filter_values(
     dashboard: str,
     filter_name: str,
     search_term: str | None = None,
     filters: dict | None = None,
+    granularity: str | None = None,
 ):
-    """The values a filter on this dashboard lists.
+    """The values a filter on this dashboard lists, or with `granularity` the
+    periods it lists.
 
     The View names the filter. The column behind it is looked up here, because
     the link that names it never leaves the server. The lookup runs under the
@@ -437,17 +636,25 @@ def get_filter_values(
     the same shape `routed_filters` takes. It goes through `route_filters` too,
     without this filter itself. Narrowing a filter's values by its own current
     value would make picking a second value impossible.
+
+    Each value comes as `{"value", "state"}`: `possible` when the other
+    filters leave rows for it, `excluded` when they leave none. A reader still
+    sees what the other filters rule out, and may pick it. Periods come as
+    plain values, narrowed by the other filters.
     """
     doc = frappe.get_doc(DASHBOARD, resolve_for_read(DASHBOARD, dashboard))
 
     def values(chart, query, column):
         adhoc_filters = route_filters(doc.items, chart, filters, exclude_filter=filter_name)
-        return query.distinct_column_values(column, search_term=search_term, adhoc_filters=adhoc_filters)
+        if granularity:
+            return query.distinct_column_values(column, adhoc_filters=adhoc_filters, granularity=granularity)
+        return query.column_value_states(column, search_term=search_term, adhoc_filters=adhoc_filters)
 
     return doc.lookup_filter(filter_name, values, missing=not_found)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: None)
 def get_filter_range(dashboard: str, filter_name: str, filters: dict | None = None):
     """The range a filter on this dashboard shows.
@@ -464,9 +671,16 @@ def get_filter_range(dashboard: str, filter_name: str, filters: dict | None = No
     return doc.lookup_filter(filter_name, column_range, missing=not_found)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(list)
-def get_card_values(chart: str, column: str, dashboard: str | None = None, search_term: str | None = None):
+def get_card_values(
+    chart: str,
+    column: str,
+    dashboard: str | None = None,
+    search_term: str | None = None,
+    granularity: str | None = None,
+):
     """The values listed by the reader's own filter on one card.
 
     Only a column the card shows is allowed. A column with no source column (a
@@ -480,11 +694,12 @@ def get_card_values(chart: str, column: str, dashboard: str | None = None, searc
 
     with runs_as(doc):
         return frappe.get_cached_doc(QUERY, query).distinct_column_values(
-            column_name, search_term=search_term, adhoc_filters=card_filters
+            column_name, search_term=search_term, adhoc_filters=card_filters, granularity=granularity
         )
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep - resolve_for_read lets a guest read Public content only
+@frappe.whitelist(allow_guest=True, methods=["GET", "POST"])  # nosemgrep - resolve_for_read lets a guest read Public content only  # fmt: skip
+@read_rate_limit(120)
 @answers_refusal(lambda: None)
 def get_card_range(chart: str, column: str, dashboard: str | None = None):
     """The range shown by the reader's own filter on one card, narrowed like `get_card_values`."""
@@ -501,10 +716,10 @@ def card_source(chart: str, dashboard: str | None, column: str):
     """The chart of a card filter, and the query and column the filter applies to.
 
     None when the column has no values to list. A column the card does not
-    show is Not Found, like any other reference the caller may not read.
+    show is Not Found.
     """
     doc = frappe.get_doc(CHART, resolve_chart(chart, dashboard))
-    query, column_name, card_filters = card_filter_source(doc.name, column)
+    query, column_name, _, card_filters = card_filter_source(doc.name, column)
     if not query:
         not_found()
     if not column_name:
@@ -518,8 +733,7 @@ def resolve_chart(chart: str, dashboard: str | None) -> str:
     A chart on a dashboard is read through the dashboard's visibility: the
     controller grants the dashboard's level to its charts, so the read check
     below is enough. The dashboard must resolve first, and the chart must be on
-    it. Otherwise the answer is Not Found, as for any other reference the
-    caller may not read.
+    it. A chart that is not on it is Not Found there.
     """
     if not dashboard:
         return resolve_for_read(CHART, chart)
@@ -579,14 +793,6 @@ def present_item(item: dict, readable: set[str]) -> dict:
         )
 
     return presented
-
-
-def filter_default_value(item: dict):
-    """A filter's default. `default_user_key` makes it the reader's own user
-    default, so a shipped dashboard opens on each reader's company."""
-    if key := item.get("default_user_key"):
-        return frappe.defaults.get_user_default(key)
-    return item.get("default_value")
 
 
 def charts_on(items: list[dict]) -> list:

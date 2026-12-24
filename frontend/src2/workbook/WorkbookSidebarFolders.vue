@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Folder, FolderOpen, FolderPlus, PenLine, Plus, X } from 'lucide-vue-next'
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import Draggable from 'vuedraggable'
 import type { WorkbookChart, WorkbookFolder, WorkbookQuery } from '../types/workbook.types'
 import { setDraggedItem } from './workbook_drag'
@@ -70,6 +70,15 @@ function toggleFolder(folder: WorkbookFolder) {
 		expandedFolders.value.add(folder.name)
 	}
 }
+
+// Keyed on the item, not its folder, so dropping the open item into a
+// collapsed folder leaves the folder collapsed.
+const activeItem = computed(() => section.items.find((item) => section.isActive(item)))
+watch(
+	() => activeItem.value?.name,
+	() => activeItem.value?.folder && expandedFolders.value.add(activeItem.value.folder),
+	{ immediate: true },
+)
 
 function isFolderExpanded(folderName: string) {
 	return expandedFolders.value.has(folderName)
@@ -145,7 +154,7 @@ function onListChange(
 			<div class="flex items-center gap-1">
 				<div class="text-sm-medium">{{ section.title }}</div>
 			</div>
-			<div v-if="!editingFolderName" class="flex gap-1">
+			<div v-if="!editingFolderName && !workbook.readOnly" class="flex gap-1">
 				<Button
 					class="!h-fit !p-1"
 					variant="ghost"
@@ -180,6 +189,7 @@ function onListChange(
 				:animation="150"
 				:delay="150"
 				:delay-on-touch-only="true"
+				:disabled="workbook.readOnly"
 				:touch-start-threshold="5"
 				:empty-insert-threshold="20"
 				ghost-class="sortable-ghost"
@@ -204,6 +214,7 @@ function onListChange(
 								<p class="truncate">{{ row.title }}</p>
 							</div>
 							<button
+								v-if="!workbook.readOnly"
 								class="invisible cursor-pointer rounded-4 px-1.5 py-1 transition-all hover:bg-surface-gray-3 group-hover:visible"
 								:aria-label="__('Remove {0}', row.title)"
 								@click.prevent.stop="section.remove(row)"
@@ -228,6 +239,7 @@ function onListChange(
 					:animation="150"
 					:delay="150"
 					:delay-on-touch-only="true"
+					:disabled="workbook.readOnly"
 					:touch-start-threshold="5"
 					:empty-insert-threshold="20"
 					ghost-class="sortable-ghost"
@@ -271,7 +283,7 @@ function onListChange(
 								<p v-else class="flex-1 truncate text-sm">{{ folder.title }}</p>
 							</div>
 							<div
-								v-if="editingFolderName !== folder.name"
+								v-if="editingFolderName !== folder.name && !workbook.readOnly"
 								class="invisible flex gap-0.5 group-hover:visible"
 							>
 								<button
@@ -325,6 +337,7 @@ function onListChange(
 										<p class="truncate">{{ row.title }}</p>
 									</div>
 									<button
+										v-if="!workbook.readOnly"
 										class="invisible cursor-pointer rounded-4 px-1.5 py-1 transition-all hover:bg-surface-gray-3 group-hover:visible"
 										:aria-label="__('Remove {0}', row.title)"
 										@click.prevent.stop="section.remove(row)"

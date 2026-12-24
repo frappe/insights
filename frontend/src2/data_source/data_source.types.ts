@@ -1,9 +1,9 @@
-
 export type DatabaseType = 'MariaDB' | 'PostgreSQL' | 'SQLite' | 'DuckDB' | 'ClickHouse'
 export type DataSourceListItem = {
 	title: string
 	name: string
 	owner: string
+	owner_name: string
 	status: 'Active' | 'Inactive'
 	database_type: DatabaseType
 	is_frappe_db: boolean
@@ -58,4 +58,8 @@ export type DuckDBDataSource = BaseDataSource & {
 	database_name: string
 }
 
-export type DataSource = MariaDBDataSource | PostgreSQLDataSource | DuckDBDataSource | ClickHouseDataSource
+export type DataSource =
+	| MariaDBDataSource
+	| PostgreSQLDataSource
+	| DuckDBDataSource
+	| ClickHouseDataSource

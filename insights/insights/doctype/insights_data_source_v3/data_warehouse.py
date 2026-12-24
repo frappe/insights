@@ -1,6 +1,9 @@
+import math
 import os
 import shutil
+import socket
 import tempfile
+import threading
 import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
@@ -10,9 +13,12 @@ import frappe
 import frappe.utils
 import ibis
 import pandas as pd
-from duckdb import CatalogException, DependencyException
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+from duckdb import CatalogException, DependencyException, OutOfMemoryException
 from frappe.query_builder.functions import Max, Min
-from frappe.utils import add_days, get_datetime, get_files_path, now, now_datetime
+from frappe.utils import add_days, cint, get_datetime, get_files_path, now, now_datetime
 from frappe.utils.background_jobs import is_job_enqueued
 from ibis import _
 from ibis.backends.duckdb import Backend as DuckDBBackend
@@ -21,15 +27,21 @@ from ibis.common.exceptions import TableNotFound
 from ibis.expr.types import Expr, Table
 
 import insights
-from insights.exceptions import TableNotStored
+from insights.compat import ServiceUnavailableError
+from insights.exceptions import QueryRefused, TableNotStored
 from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import (
     IMPORT_WRITE_LOCK_TIMEOUT,
+    MEMORY_LIMIT_CONFIG_KEY,
     WRITE_LOCK_TIMEOUT,
+    get_threads,
     local_duckdb_write_connection,
     local_duckdb_write_lock,
     open_local_duckdb,
 )
+from insights.insights.doctype.insights_data_source_v3.connectors.mariadb import read_pyarrow_batches
+from insights.insights.doctype.insights_data_source_v3.web_tier import web_tier_settings
 from insights.insights.doctype.insights_table_v3.insights_table_v3 import store_columns
+from insights.resources import ResourcePool, cpu_budget, server_busy
 from insights.utils import InsightsDataSourcev3, InsightsTablev3
 
 WAREHOUSE_DB_NAME = "insights"
@@ -42,7 +54,32 @@ CLEANUP_LOCK_TIMEOUT = 15 * 60
 # Rebuilding the file is only worth the disk and time above these thresholds.
 COMPACT_MIN_FILE_SIZE = 100 * 1024 * 1024
 COMPACT_MIN_FREE_RATIO = 0.2
+STALE_SPILL_FOLDER_SECONDS = 24 * 60 * 60
+# ibis's `create_table(overwrite=True)` fills a table of this name before
+# renaming it over the target. An import that died in between, before imports
+# committed in one transaction, left it behind.
+LEFTOVER_TABLE_PREFIX = "ibis_duckdb_table_"
 DEFAULT_ROW_LIMIT = 10_00_000
+IMPORT_TIMEOUT = 30 * 60
+# A batch is read and written this many chunks at a time, so an import holds a
+# chunk in memory, not a batch. A chunk is a row group of the batch's parquet
+# file, and DuckDB commits many small row groups with more memory than a few
+# large ones, so a chunk is no smaller than MIN_CHUNK_MEMORY (MB).
+CHUNKS_PER_BATCH = 10
+MIN_CHUNK_MEMORY = 8
+# ibis backends whose `to_pyarrow_batches` streams rows with the types `to_pyarrow`
+# gives, since their `to_pyarrow` reads it whole. SQLite's reads the whole result
+# anyway, and DuckDB's and BigQuery's convert types apart from `to_pyarrow`.
+STREAMING_BACKENDS = ("postgres", "mssql", "clickhouse")
+# DuckDB's memory runs past its limit, by about 85 MB and a buffer per thread
+# and column: committing 46 columns at a 1 GB limit took 1.1 GB with two threads
+# and 1.6 GB with eight, and 304 columns fit 341 MB only with one thread. So a
+# commit gets one thread and a share of the import's limit, no less than
+# COMMIT_MIN_MEMORY (MB). One that still runs out runs once more with the whole
+# limit, and a site that sets its own DuckDB limit keeps it.
+COMMIT_THREADS = 1
+COMMIT_MEMORY_SHARE = 2 / 3
+COMMIT_MIN_MEMORY = 128
 
 
 def row_limit(table_row_limit: int | None = None) -> int:
@@ -55,6 +92,140 @@ def row_limit(table_row_limit: int | None = None) -> int:
 
 def quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
+
+
+# A request that reads the data store holds a slot from the moment it opens the
+# store until it ends, so the Python that builds the query and shapes its rows
+# is inside the bound, not only DuckDB. A full pool is waited on briefly, then
+# answered with a 503 the frontend retries; a waiting request holds a web
+# thread, so few may wait.
+SLOTS_CONFIG_KEY = "insights_data_store_slots"
+MAX_SLOTS = 16
+SLOT_WAIT = 3
+SLOT_RETRY_AFTER = 2
+# a data store query must end before the web tier kills its request
+WEB_TIMEOUT_SHARE = 0.75
+
+
+class ProcessSlot:
+    """The data store slots one process may hold. DuckDB's memory limit and
+    threads are per process and sized for the slots it may hold; the pool alone
+    would let one gthread worker take every slot, and its queries would share
+    one query's memory.
+
+    A hold ends with its pool lease, so a request whose release never ran does
+    not lock its process out for good."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._holders = {}
+
+    def acquire(self, capacity: int, hold: float) -> object | None:
+        with self._lock:
+            now = time.monotonic()
+            self._holders = {h: until for h, until in self._holders.items() if until > now}
+            if len(self._holders) >= capacity:
+                return None
+            holder = object()
+            self._holders[holder] = now + hold
+            return holder
+
+    def release(self, holder: object):
+        with self._lock:
+            self._holders.pop(holder, None)
+
+
+_process_slot = ProcessSlot()
+
+
+def data_store_slots() -> int:
+    """How many data store queries this server runs at once: the cores left after
+    a quarter is kept for everything else, at `get_threads` per query."""
+    if slots := cint(frappe.conf.get(SLOTS_CONFIG_KEY)):
+        return slots
+    cores = max(1, int(cpu_budget()))
+    reserve = max(1, cores // 4)
+    return max(2, min((cores - reserve) // get_threads(), MAX_SLOTS))
+
+
+def slots_per_process() -> int:
+    """The slots one process may hold: an even split among gunicorn's workers.
+    Outside gunicorn one process serves every request, so it may hold them all."""
+    slots = data_store_slots()
+    if not (web_tier := web_tier_settings()):
+        return slots
+    return math.ceil(slots / web_tier.workers)
+
+
+def data_store_pool() -> ResourcePool:
+    slots = data_store_slots()
+    web_tier = web_tier_settings()
+    timeout = web_tier.timeout if web_tier else None
+    return ResourcePool(
+        "insights:data_store",
+        slots,
+        # one user, API client or site cannot take every slot
+        per_site=math.ceil(slots / 2),
+        per_user=math.ceil(slots / 2),
+        max_waiters=max(1, web_tier.workers * web_tier.threads // 4) if web_tier else slots,
+        # a request lives no longer than the web tier lets it
+        lease_seconds=timeout + 5 if timeout else get_data_store_time_limit() + 60,
+    )
+
+
+def take_data_store_slot():
+    # background jobs and the CLI do not hold a web thread, and have no one to
+    # answer busy to
+    if getattr(frappe.local, "request", None) is None:
+        return
+    if getattr(frappe.local, "insights_data_store_slot", None):
+        return
+    pool = data_store_pool()
+    # not waited on: a waiting thread is not in the pool's waiting line, which
+    # bounds how many web threads wait. The client retries the busy answer
+    if not (process_slot := _process_slot.acquire(slots_per_process(), hold=pool.lease_seconds)):
+        raise server_busy(SLOT_RETRY_AFTER)
+    lease = pool.acquire(wait=SLOT_WAIT)
+    if not lease:
+        _process_slot.release(process_slot)
+        raise server_busy(SLOT_RETRY_AFTER)
+    started = getattr(frappe.local, "insights_data_store_started", None) or time.monotonic()
+    frappe.local.insights_data_store_slot = (pool, lease, started, process_slot)
+
+
+def release_data_store_slot():
+    frappe.local.insights_data_store_started = None
+    if slot := getattr(frappe.local, "insights_data_store_slot", None):
+        frappe.local.insights_data_store_slot = None
+        pool, lease, _started, process_slot = slot
+        try:
+            pool.release(lease)
+        finally:
+            _process_slot.release(process_slot)
+
+
+def yield_data_store_slot():
+    """Give the slot back while the request waits on another request's run. A
+    slot it takes again keeps the request's start, so its time limit does not
+    start over."""
+    if slot := getattr(frappe.local, "insights_data_store_slot", None):
+        release_data_store_slot()
+        frappe.local.insights_data_store_started = slot[2]
+
+
+def get_data_store_time_limit() -> int:
+    """Seconds a data store query may run: Max Execution Time, as for a live
+    query, but never so long that the web tier kills the worker first. A request
+    that runs several queries shares the web tier's time among them."""
+    from insights.insights.doctype.insights_settings.insights_settings import get_max_execution_time
+
+    limit = get_max_execution_time()
+    if (web_tier := web_tier_settings()) and web_tier.timeout:
+        left = web_tier.timeout * WEB_TIMEOUT_SHARE
+        if slot := getattr(frappe.local, "insights_data_store_slot", None):
+            left -= time.monotonic() - slot[2]
+        limit = min(limit, int(left))
+    return max(1, limit)
 
 
 class Warehouse:
@@ -90,6 +261,7 @@ class Warehouse:
     @property
     def db(self) -> DuckDBBackend:
         if WAREHOUSE_DB_NAME not in insights.db_connections:
+            take_data_store_slot()
             ddb = self.get_connection(read_only=True)
             insights.db_connections[WAREHOUSE_DB_NAME] = ddb
 
@@ -120,6 +292,8 @@ class Warehouse:
         mode: str = "replace",
         primary_key_column: str = "",
         cursor_column: str = "",
+        bookmark: str | None = None,
+        memory_limit: int | None = None,
         log_fn=None,
     ) -> "WarehouseTableWriter":
         """Create a table writer for batch inserts with automatic cleanup.
@@ -138,6 +312,8 @@ class Warehouse:
             mode=mode,
             primary_key_column=primary_key_column,
             cursor_column=cursor_column,
+            bookmark=bookmark,
+            memory_limit=memory_limit,
             log_fn=log_fn,
         )
 
@@ -162,6 +338,8 @@ class WarehouseTableWriter:
         mode: str = "replace",
         primary_key_column: str = "",
         cursor_column: str = "",
+        bookmark: str | None = None,
+        memory_limit: int | None = None,
         log_fn=None,
     ):
         self.database = database
@@ -170,6 +348,8 @@ class WarehouseTableWriter:
         self.mode = mode
         self.primary_key_column = primary_key_column
         self.cursor_column = cursor_column
+        self.bookmark = bookmark
+        self.memory_limit = memory_limit  # MB, for the commit
         self._log = log_fn or (lambda *args, **kwargs: None)
 
         self._temp_dir: Path | None = None
@@ -192,7 +372,7 @@ class WarehouseTableWriter:
         self._cleanup_temp_dir()
         return False
 
-    def insert(self, data: pd.DataFrame | Expr) -> Expr:
+    def insert(self, data: pd.DataFrame | pa.Table | Expr) -> Expr:
         if self._temp_dir is None:
             raise RuntimeError("WarehouseTableWriter must be used as a context manager")
 
@@ -208,6 +388,23 @@ class WarehouseTableWriter:
 
         return ibis.read_parquet(parquet_path)
 
+    def insert_batches(self, batches: pa.RecordBatchReader) -> int:
+        """Write record batches to one parquet file as they are read, so one is in memory at a time."""
+        if self._temp_dir is None:
+            raise RuntimeError("WarehouseTableWriter must be used as a context manager")
+
+        parquet_path = self._temp_dir / f"batch_{self._batch_count + 1}.parquet"
+        self._log(f"Writing batch {self._batch_count + 1}")
+        rows = 0
+        with pq.ParquetWriter(parquet_path, batches.schema) as file:
+            for batch in batches:
+                file.write_batch(batch)
+                rows += batch.num_rows
+
+        self._parquet_files.append(parquet_path)
+        self._batch_count += 1
+        return rows
+
     def commit(self) -> int:
         if self._committed:
             return 0
@@ -217,23 +414,62 @@ class WarehouseTableWriter:
             self._cleanup_temp_dir()
             return 0
 
-        total_rows = 0
+        # Arrow keeps the memory the batches freed for its next ones, which DuckDB cannot use
+        pa.default_memory_pool().release_unused()
+
         try:
-            with insights.warehouse.get_write_connection(timeout=IMPORT_WRITE_LOCK_TIMEOUT) as db:
-                self._log(f"Committing {len(self._parquet_files)} parquet files to '{self.table_name}'")
+            total_rows = self._commit_within_limit()
+            self._committed = True
+        finally:
+            self._cleanup_temp_dir()
 
-                with suppress(CatalogException):
-                    db.create_database(self.database)
+        return total_rows
 
-                db.raw_sql(f"USE '{self.database}'")
+    def _commit_within_limit(self) -> int:
+        memory = self.commit_memory()
+        if memory is None:
+            return self._commit(None)
+        limit = max(self.memory_limit, COMMIT_MIN_MEMORY)
+        for attempt in sorted({memory, limit}):
+            try:
+                return self._commit(attempt)
+            except OutOfMemoryException as error:
+                if attempt == limit:
+                    raise OutOfMemoryException(
+                        f"Committing '{self.table_name}' needs more than {limit} MB. "
+                        "Raise Max Memory Usage in Insights Settings and import it again."
+                    ) from error
+                self._log(f"The commit needs more than {attempt} MB, committing again with {limit} MB")
 
-                self._log(f"Switched to '{self.database}' database")
+    def commit_memory(self) -> int | None:
+        """MB DuckDB may use to commit, or None to keep its own limit."""
+        if not self.memory_limit or frappe.conf.get(MEMORY_LIMIT_CONFIG_KEY):
+            return None
+        return max(int(self.memory_limit * COMMIT_MEMORY_SHARE), COMMIT_MIN_MEMORY)
 
-                parquet_glob = str(self._temp_dir / "*.parquet")
-                merged = db.read_parquet(parquet_glob)
+    def _commit(self, memory: int | None) -> int:
+        with insights.warehouse.get_write_connection(timeout=IMPORT_WRITE_LOCK_TIMEOUT) as db:
+            self._log(f"Committing {len(self._parquet_files)} parquet files to '{self.table_name}'")
 
+            if memory:
+                db.raw_sql(f"SET memory_limit = '{memory}MB'")
+                db.raw_sql(f"SET threads = {COMMIT_THREADS}")
+
+            with suppress(CatalogException):
+                db.create_database(self.database)
+
+            db.raw_sql(f"USE '{self.database}'")
+
+            self._log(f"Switched to '{self.database}' database")
+
+            parquet_glob = str(self._temp_dir / "*.parquet")
+            merged = db.read_parquet(parquet_glob)
+            rows = int(merged.count().execute())
+
+            with transaction(db):
                 if self._table_exists(db) and self.mode in ("append", "upsert"):
                     self._add_missing_columns(db, merged)
+                    self._delete_from_bookmark(db)
                     if self.mode == "append":
                         db.insert(self.table_name, merged)
                     elif self.mode == "upsert":
@@ -241,16 +477,8 @@ class WarehouseTableWriter:
                 else:
                     db.create_table(self.table_name, merged, schema=self.table_schema, overwrite=True)
 
-                self._log("Commit completed.")
-
-                total_rows = merged.count().execute()
-                total_rows = int(total_rows)
-
-            self._committed = True
-        finally:
-            self._cleanup_temp_dir()
-
-        return total_rows
+            self._log("Commit completed.")
+            return rows
 
     def _table_exists(self, db: DuckDBBackend) -> bool:
         return self.table_name in db.list_tables()
@@ -270,6 +498,21 @@ class WarehouseTableWriter:
             self._log(f"New column '{name}' ({column_type}), adding it to '{self.table_name}'")
             table = quote_ident(self.table_name)
             db.raw_sql(f"ALTER TABLE {table} ADD COLUMN {quote_ident(name)} {column_type}")
+
+    def _delete_from_bookmark(self, db: DuckDBBackend) -> None:
+        """Drop the stored rows the run read again and no key matches, so they are copied once.
+
+        An upsert matches the others by key and keeps the columns it does not read.
+        """
+        if self.bookmark is None:
+            return
+        condition = f"{quote_ident(self.cursor_column)} >= ?"
+        if self.mode == "upsert":
+            condition += f" AND {quote_ident(self.primary_key_column)} IS NULL"
+        self._log(f"Deleting stored rows where {condition}, with {self.bookmark}")
+        db.raw_sql(
+            f"DELETE FROM {quote_ident(self.table_name)} WHERE {condition}", parameters=[self.bookmark]
+        )
 
     def _upsert(self, db: DuckDBBackend, incoming: Table) -> None:
         if not self.primary_key_column or not self.cursor_column:
@@ -322,6 +565,17 @@ class WarehouseTableWriter:
         return self._batch_count
 
 
+@contextmanager
+def transaction(db: DuckDBBackend):
+    db.con.begin()
+    try:
+        yield
+    except BaseException:
+        db.con.rollback()
+        raise
+    db.con.commit()
+
+
 class WarehouseTable:
     def __init__(self, data_source: str, table_name: str):
         from insights.insights.doctype.insights_table_v3.insights_table_v3 import get_table_name
@@ -345,6 +599,7 @@ class WarehouseTable:
             return insights.warehouse.db.table(self.warehouse_table_name, database=self.schema)
         except TableNotFound:
             if import_if_not_exists:
+                self.check_source_active()
                 self.announce_missing_table(import_running=self.enqueue_import())
                 remote_table = self.get_remote_table()
                 return insights.warehouse.db.create_table(
@@ -361,9 +616,27 @@ class WarehouseTable:
                     ),
                     TableNotStored,
                 )
+        except ServiceUnavailableError:
+            # every data store slot is taken: the client retries a 503
+            raise
         except Exception as e:
             frappe.log_error(e)
             frappe.throw("Error accessing the data warehouse. Please try again.")
+
+    def check_source_active(self):
+        """Refuse a reader before an import is queued for a source whose connection failed.
+
+        Only the reader is refused. The status is set when the source is saved, so a
+        scheduled or an admin's import still tries, and fails with a log if it must.
+        """
+        if frappe.db.get_value("Insights Data Source v3", self.data_source, "status") == "Inactive":
+            frappe.throw(
+                frappe._(
+                    "{0} is inactive: its connection failed when it was last saved. "
+                    "Fix it and save it again to read {1}."
+                ).format(self.data_source, self.table_name),
+                QueryRefused,
+            )
 
     def announce_missing_table(self, import_running: bool = False):
         """Say that the empty table the reader is about to get is not the real one.
@@ -418,6 +691,15 @@ class WarehouseTable:
         if frappe.db.get_value("Insights Data Source v3", self.data_source, "type") == "REST API":
             frappe.throw("Import not supported for API data sources")
 
+        # the import would fail in the job, after a toast that it started
+        if not frappe.db.exists("Insights Table v3", self.table_doc_name):
+            frappe.throw(
+                frappe._("{0} is not in the table list of {1}. Update its tables if it is new.").format(
+                    self.table_name, self.data_source
+                ),
+                QueryRefused,
+            )
+
         importer = WarehouseTableImporter(self)
         return importer.enqueue_import()
 
@@ -425,6 +707,56 @@ class WarehouseTable:
         """Drop this table from the warehouse. No-op if it does not exist."""
         with insights.warehouse.get_write_connection() as db:
             db.drop_table(self.warehouse_table_name, database=self.schema, force=True)
+
+
+class CursorBatch:
+    """A batch read in cursor order, passed on a chunk at a time.
+
+    A full batch can end partway through the rows at its last cursor value, so it
+    holds those rows back for the next batch to read whole. A batch that is not
+    full ends the table, and passes them on too.
+    """
+
+    def __init__(self, reader: pa.RecordBatchReader, cursor_column: str, batch_size: int):
+        self.reader = reader
+        self.cursor_column = cursor_column
+        self.batch_size = batch_size
+        self.num_rows = 0
+        self.held = reader.schema.empty_table()
+
+    @property
+    def full(self) -> bool:
+        return self.num_rows >= self.batch_size
+
+    @property
+    def last(self):
+        """The cursor value of the rows held back."""
+        return self.held[self.cursor_column][0].as_py()
+
+    def rows(self) -> pa.RecordBatchReader:
+        return pa.RecordBatchReader.from_batches(self.reader.schema, self._pass_on())
+
+    def _pass_on(self) -> Generator[pa.RecordBatch, None, None]:
+        for chunk in self.reader:
+            if not chunk.num_rows:
+                continue
+            self.num_rows += chunk.num_rows
+            rows = pa.concat_tables([self.held, pa.Table.from_batches([chunk])])
+            start = start_of_last_value(rows[self.cursor_column])
+            # one row group per chunk, not one more for the rows held back from the last
+            yield from rows.slice(0, start).combine_chunks().to_batches()
+            self.held = rows.slice(start)
+
+        if not self.full:
+            yield from self.held.combine_chunks().to_batches()
+
+
+def start_of_last_value(values: pa.ChunkedArray) -> int:
+    """Where the run of rows sharing the last value begins, in rows sorted on that value."""
+    last = values[-1]
+    differs = pc.fill_null(pc.not_equal(values, last), True) if last.is_valid else pc.is_valid(values)
+    positions = pc.indices_nonzero(differs)
+    return positions[-1].as_py() + 1 if len(positions) else 0
 
 
 class WarehouseTableImporter:
@@ -437,6 +769,7 @@ class WarehouseTableImporter:
         self.warehouse_table_name = ""
         self.sync_strategy = "Append Only"
         self.writer_mode = "replace"  # overridden to "append" for incremental syncs
+        self.bookmark = None
 
         self.resumed = False
 
@@ -458,7 +791,7 @@ class WarehouseTableImporter:
 
     def enqueue_import(self) -> bool:
         """Queue an import for this table. True when one was already under way."""
-        job_id = f"import_{frappe.scrub(self.table.data_source)}_{frappe.scrub(self.table.table_name)}"
+        job_id = import_job_id(self.table.data_source, self.table.table_name)
 
         if is_job_enqueued(job_id) or self.import_in_progress():
             insights.create_toast(
@@ -540,6 +873,14 @@ class WarehouseTableImporter:
             ],
             as_dict=True,
         )
+        if not table_doc:
+            # the table list was refreshed, or the source deleted, after this import was queued
+            frappe.throw(
+                frappe._("{0} is not in the table list of {1}.").format(
+                    self.table.table_name, self.table.data_source
+                ),
+                frappe.DoesNotExistError,
+            )
         self.settings.row_limit = row_limit(table_doc.row_limit)
         self.settings.before_import_script = table_doc.before_import_script or ""
         self.settings.memory_limit = (
@@ -579,6 +920,9 @@ class WarehouseTableImporter:
             return
         with suppress(Exception):  # nosemgrep - only MariaDB knows the variable, and only MariaDB set a limit
             backend.raw_sql("SET MAX_STATEMENT_TIME=0")
+        if backend.name == "mysql":
+            # a batch streams while its chunks are written, and the server waits on each
+            backend.raw_sql(f"SET SESSION net_write_timeout = {IMPORT_TIMEOUT}")
 
     def prepare_remote_table(self) -> Expr:
         self.remote_table = self.table.get_remote_table()
@@ -621,31 +965,33 @@ class WarehouseTableImporter:
 
         self._apply_before_import_script()
 
-        bookmark = self._resolve_incremental_bookmark()
-        self._log(f"Incremental sync: {self.cursor_column} > {bookmark}")
-        self.remote_table = self.remote_table.filter(_[self.cursor_column] > bookmark)
+        # Rows at the bookmark may still arrive after a run, so each run reads them again
+        self.bookmark = self._resolve_incremental_bookmark()
+        self._log(f"Incremental sync: {self.cursor_column} >= {self.bookmark}")
+        self.remote_table = self.remote_table.filter(_[self.cursor_column] >= self.bookmark)
 
         self.writer_mode = "upsert" if self.sync_strategy == "Update or Insert" else "append"
 
     def _resolve_incremental_bookmark(self):
-        """Return the cursor value to filter from for incremental sync, following this precedence:
-        1. Last sync bookmark (if exists and valid)
-        2. Sync From date (if set)
-        3. Throw error if neither is available
+        """Return the newest cursor value in the store, or Sync From for a table not stored yet.
+
+        `last_sync_bookmark` is saved after the store's commit, in another database.
+        A run that commits and then fails to save it would read its rows again and
+        append them twice.
+
+        A read-only open fails at once while another import commits, so the read
+        waits on the write connection as the commit does.
         """
-        bookmark = self.settings.last_sync_bookmark
-
-        if bookmark:
-            # Verify the warehouse table still exists; if not, treat as first sync
+        with insights.warehouse.get_write_connection(timeout=IMPORT_WRITE_LOCK_TIMEOUT) as db:
             try:
-                insights.warehouse.db.table(self.table.warehouse_table_name, database=self.table.schema)
+                stored = db.table(self.table.warehouse_table_name, database=self.table.schema)
+                bookmark = stored[self.cursor_column].max().execute()
             except TableNotFound:
-                self._log("Warehouse table not found despite existing bookmark — falling back to sync_from.")
-                bookmark = ""
+                bookmark = None
 
-        if bookmark:
+        if pd.notna(bookmark):
             self.resumed = True
-            return bookmark
+            return str(bookmark)
 
         if self.settings.sync_from:
             return str(self.settings.sync_from)
@@ -690,6 +1036,8 @@ class WarehouseTableImporter:
                 mode=self.writer_mode,
                 primary_key_column=self.dedupe_key_column,
                 cursor_column=self.cursor_column,
+                bookmark=self.bookmark,
+                memory_limit=self.settings.memory_limit,
                 log_fn=self._log,
             ) as writer:
                 total_rows = self.process_batches(batch_size, writer)
@@ -717,38 +1065,78 @@ class WarehouseTableImporter:
         )
         return batch_size
 
-    def process_batches(self, batch_size: int, writer: WarehouseTableWriter) -> int:
-        remote_table = self.remote_table
-        if self.cursor_column:
-            remote_table = remote_table.order_by(
-                ibis.asc(self.cursor_column, nulls_first=True),
-            )
+    def calculate_chunk_size(self, batch_size: int) -> int:
+        memory_limit = self.settings.memory_limit
+        chunk_memory = max(memory_limit / CHUNKS_PER_BATCH, MIN_CHUNK_MEMORY)
+        return max(min(int(batch_size * chunk_memory / memory_limit), batch_size), 1)
 
-        batch_number = 0
+    def process_batches(self, batch_size: int, writer: WarehouseTableWriter) -> int:
+        """Read the source in batches that never split the rows sharing a cursor value.
+
+        A full batch keeps the rows before its last cursor value, and the next batch
+        starts at that value. One query per batch: a second one would scan a source
+        whose cursor has no index twice.
+
+        A table without a cursor has no order to page on, so one query reads it
+        whole, a chunk at a time.
+        """
+        chunk_size = self.calculate_chunk_size(batch_size)
+        if not self.cursor_column:
+            total_rows = self.write_batch(writer, self.read_batch(writer, self.remote_table, chunk_size))
+            self._log(f"Total Batches: {writer.batch_count} Total Rows: {total_rows}")
+            return total_rows
+
+        cursor = _[self.cursor_column]
+        ordered = ibis.asc(self.cursor_column, nulls_first=True)
+        remaining = self.remote_table
         total_rows = 0
 
         while True:
-            self._log(f"Processing batch: {batch_number + 1}")
-            batch = remote_table.head(batch_size)
-            self._log(f"Batch Query: \n{ibis.to_sql(batch)}")
-
-            batch = writer.insert(batch)
-
-            batch_count = int(batch.count().execute())
-            total_rows += batch_count
-
-            self._log(f"Rows: {batch_count} Total Rows: {total_rows}")
-
-            if batch_count < batch_size or not self.cursor_column:
+            query = remaining.order_by(ordered).head(batch_size)
+            batch = CursorBatch(self.read_batch(writer, query, chunk_size), self.cursor_column, batch_size)
+            written = self.write_batch(writer, batch.rows())
+            total_rows += written
+            if not batch.full:
                 break
 
-            last_cursor = batch[self.cursor_column].max().execute()
-            self._log(f"Bookmark: {last_cursor}")
-            remote_table = remote_table.filter(_[self.cursor_column] > last_cursor)
-            batch_number += 1
+            last = batch.last
+            # free the rows it held back before the next batch reads them again
+            del batch
+            if written:
+                remaining = self.remote_table.filter(cursor >= last)
+            else:
+                # one cursor value, or NULL, holds more rows than a batch
+                at_last, after_last = self.get_group_filters(last)
+                total_rows += self.write_batch(
+                    writer, self.read_batch(writer, self.remote_table.filter(at_last), chunk_size)
+                )
+                remaining = self.remote_table.filter(after_last)
 
-        self._log(f"Total Batches: {batch_number + 1} Total Rows: {total_rows}")
+        self._log(f"Total Batches: {writer.batch_count} Total Rows: {total_rows}")
         return total_rows
+
+    def get_group_filters(self, value) -> tuple[Expr, Expr]:
+        """Filters for the rows at a cursor value and the rows after it."""
+        cursor = _[self.cursor_column]
+        if value is None:
+            return cursor.isnull(), cursor.notnull()
+        return cursor == value, cursor > value
+
+    def read_batch(self, writer: WarehouseTableWriter, query: Expr, chunk_size: int) -> pa.RecordBatchReader:
+        self._log(f"Processing batch: {writer.batch_count + 1}")
+        self._log(f"Batch Query: \n{ibis.to_sql(query)}")
+        db = ibis.get_backend(query)
+        if db.name == "mysql":
+            return read_pyarrow_batches(db, query, chunk_size)
+        if db.name in STREAMING_BACKENDS:
+            return query.to_pyarrow_batches(chunk_size=chunk_size)
+        # the others read the whole batch at once
+        return query.to_pyarrow().to_reader(max_chunksize=chunk_size)
+
+    def write_batch(self, writer: WarehouseTableWriter, rows: pa.RecordBatchReader) -> int:
+        count = writer.insert_batches(rows)
+        self._log(f"Rows: {count}")
+        return count
 
     def capture_outcome(self):
         """Report how the import ended, and nothing about what it read.
@@ -829,14 +1217,18 @@ class WarehouseTableImporter:
         self.log.log_output(f"[{now()}] [{elapsed:.1f}s] {message}", commit=commit)
 
 
+def import_job_id(data_source: str, table_name: str) -> str:
+    return f"import_{frappe.scrub(data_source)}_{frappe.scrub(table_name)}"
+
+
 def enqueue_warehouse_table_import(data_source: str, table_name: str):
-    job_id = f"import_{frappe.scrub(data_source)}_{frappe.scrub(table_name)}"
+    job_id = import_job_id(data_source, table_name)
     frappe.enqueue(
         "insights.insights.doctype.insights_data_source_v3.data_warehouse.execute_warehouse_table_import",
         data_source=data_source,
         table_name=table_name,
         queue="long",
-        timeout=30 * 60,
+        timeout=IMPORT_TIMEOUT,
         job_id=job_id,
         deduplicate=True,
     )
@@ -845,7 +1237,30 @@ def enqueue_warehouse_table_import(data_source: str, table_name: str):
 def execute_warehouse_table_import(data_source: str, table_name: str):
     table = WarehouseTable(data_source, table_name)
     importer = WarehouseTableImporter(table)
-    importer.start_import()
+    try:
+        importer.start_import()
+    finally:
+        # with two places, each import would otherwise wait for a free one up to
+        # a 4-minute scheduler tick: 60 nightly imports would wait about an hour
+        start_next_imports()
+
+
+def start_next_imports():
+    """Start the next due tables as the scheduler would, whoever's import just ended.
+
+    A reader whose query found a table missing queues its import, and the
+    imports this one starts must not run as that reader.
+    """
+    from insights.api.data_store import sync_tables
+
+    user = frappe.session.user
+    frappe.set_user("Administrator")  # nosemgrep - frappe.enqueue takes the session's user
+    try:
+        sync_tables()
+    except Exception:
+        frappe.log_error(title="Error starting the next due table imports")
+    finally:
+        frappe.set_user(user)  # nosemgrep - gives the job back its own user
 
 
 def get_warehouse_schema_name(data_source: str) -> str:
@@ -860,9 +1275,8 @@ def cleanup_data_store():
     re-imports a dropped table the next time a query needs it.
     """
     logger = frappe.logger()
-    cutoff = add_days(now_datetime(), -UNUSED_TABLE_DAYS)
 
-    pruned = prune_unused_tables(cutoff)
+    pruned = prune_unused_tables()
     # DuckDB work is not part of this transaction: commit the docs first so a
     # later failure leaves an orphan for next week, not a `stored` table whose
     # warehouse table has already been dropped.
@@ -870,6 +1284,7 @@ def cleanup_data_store():
 
     dropped, kept = drop_orphan_warehouse_tables()
     compacted = compact_warehouse()
+    spill_folders = drop_stale_spill_folders()
 
     summary = {
         "tables_pruned": len(pruned),
@@ -877,26 +1292,62 @@ def cleanup_data_store():
         "orphans_kept": len(kept),
         "size_before": compacted[0] if compacted else None,
         "size_after": compacted[1] if compacted else None,
+        "spill_folders_dropped": spill_folders,
     }
     logger.info(f"Data store cleanup: {summary}")
     return summary
 
 
-def prune_unused_tables(cutoff) -> list[str]:
-    """Flip `stored` off for tables no query has read since `cutoff`.
+def drop_stale_spill_folders() -> int:
+    """Drop the spill folders of processes that stopped without closing DuckDB,
+    such as a worker the OOM killer took. A folder a query spills into is
+    written to, so one untouched for a day is not in use, unless its process on
+    this host still runs: DuckDB keeps an open store's folder and does not make
+    it again."""
+    parent = Path(f"{insights.warehouse.get_db_path()}.tmp")
+    if not parent.is_dir():
+        return 0
+    cutoff = time.time() - STALE_SPILL_FOLDER_SECONDS
+    dropped = 0
+    for folder in parent.iterdir():
+        with suppress(OSError):
+            if folder.is_dir() and folder.stat().st_mtime < cutoff and not _runs_here(folder.name):
+                shutil.rmtree(folder, ignore_errors=True)
+                dropped += 1
+    return dropped
+
+
+def _runs_here(spill_folder: str) -> bool:
+    host, _, pid = spill_folder.rpartition("-")
+    if host != socket.gethostname() or not pid.isdigit():
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False  # nosemgrep - no such process is the answer: it stopped
+    except PermissionError:
+        return True  # nosemgrep - the process exists, under another user
+    return True
+
+
+def prune_unused_tables() -> list[str]:
+    """Flip `stored` off for tables no query has read in `UNUSED_TABLE_DAYS`.
 
     Incremental tables are never pruned: re-importing them restarts from
     `sync_from` and history the source has purged since is unrecoverable.
     """
     logger = frappe.logger()
+    cutoff = add_days(now_datetime(), -UNUSED_TABLE_DAYS)
 
-    oldest_execution = frappe.db.get_value(
-        "Insights Query Execution Log", {}, "creation", order_by="creation asc"
+    retention = frappe.db.get_value(
+        "Logs To Clear",
+        {"parent": "Log Settings", "ref_doctype": "Insights Query Execution Log"},
+        "days",
     )
-    if not oldest_execution or get_datetime(oldest_execution) > cutoff:
-        # New site, or the log was trimmed via Log Settings. Every table would
-        # look unused — skip rather than prune everything at once.
-        logger.info("Data store cleanup: execution log is shorter than the unused window, skipping prune")
+    if retention is not None and retention < UNUSED_TABLE_DAYS:
+        logger.info(
+            "Data store cleanup: execution log retention is shorter than the unused window, skipping prune"
+        )
         return []
 
     candidates = frappe.get_all(
@@ -1005,8 +1456,9 @@ def drop_orphan_warehouse_tables() -> tuple[list[str], list[str]]:
     """Drop warehouse tables that no longer have a `stored` doc behind them.
 
     A table is dropped only if the drop is reversible: a doc says a source sync
-    can re-import it, a live table replaced it, or it holds no rows. The sweep
-    keeps and reports anything else, because its rows may be the only copy.
+    can re-import it, a live table replaced it, a live table holds what a
+    Leftover Table held, or it holds no rows. The sweep keeps and reports
+    anything else, because its rows may be the only copy.
 
     Returns (dropped, kept).
     """
@@ -1032,6 +1484,8 @@ def drop_orphan_warehouse_tables() -> tuple[list[str], list[str]]:
                 # A count that fails reads as "not empty". The sweep deletes
                 # nothing it could not look inside first.
                 rows = count_table_rows(db, schema, table)
+                if rows and is_superseded_leftover(db, schema, table, rows, expected):
+                    rows = 0
                 if rows != 0:
                     kept.append(f"{schema}.{table}")
                     occupied.add(schema)
@@ -1055,6 +1509,40 @@ def drop_orphan_warehouse_tables() -> tuple[list[str], list[str]]:
                 logger.info(f"Data store cleanup: dropped empty schema '{schema}'")
 
     return dropped, kept
+
+
+def is_superseded_leftover(
+    db: DuckDBBackend, schema: str, table: str, rows: int, expected: set[tuple[str, str]]
+) -> bool:
+    """Whether a live table holds at least what this Leftover Table holds.
+
+    A leftover holds the rows a dead import was writing. A live table in the
+    same schema with the same column names and as many rows or more is that
+    import's table, re-imported since, so the leftover adds nothing.
+    """
+    if not table.startswith(LEFTOVER_TABLE_PREFIX):
+        return False
+
+    columns = get_column_names(db, schema, table)
+    for live_schema, live_table in expected:
+        if live_schema != schema or get_column_names(db, schema, live_table) != columns:
+            continue
+        live_rows = count_table_rows(db, schema, live_table)
+        if live_rows is not None and live_rows >= rows:
+            frappe.logger().info(
+                f"Data store cleanup: '{schema}.{table}' is a leftover of '{schema}.{live_table}'"
+            )
+            return True
+
+    return False
+
+
+def get_column_names(db: DuckDBBackend, schema: str, table: str) -> set[str]:
+    query = (
+        "select column_name from duckdb_columns() "
+        "where database_name = current_database() and schema_name = ? and table_name = ?"
+    )
+    return {name for (name,) in db.raw_sql(query, parameters=[schema, table]).fetchall()}
 
 
 def get_stored_warehouse_tables() -> set[tuple[str, str]]:

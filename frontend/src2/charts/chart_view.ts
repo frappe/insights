@@ -12,7 +12,7 @@ import { computed, reactive, ref, shallowRef, unref, type ComputedRef, type Ref 
 import { copy, getErrorMessage } from '../helpers'
 import { useResultExport } from '../helpers/result_export'
 import { stableStringify } from '../helpers/stable_stringify'
-import type { NotPermitted } from '../not_permitted'
+import { refusalOf, type NotPermitted, type Refusal } from '../not_permitted'
 import { __ } from '../translation'
 import session, { type Session } from '../session'
 import { isServerBusyError, scheduleQueryExecution } from '../query/execution_queue'
@@ -26,7 +26,7 @@ import type {
 	QueryResultColumn,
 	SortDirection,
 } from '../types/query.types'
-import type { ChartType } from '../types/chart.types'
+import { AXIS_CHARTS, type ChartType } from '../types/chart.types'
 import type { InsightsChartv3, FilterValues, WorkbookDashboardItem } from '../types/workbook.types'
 import type { RecordLinks } from './record_link'
 import type {
@@ -43,8 +43,8 @@ import {
 	fetchViewDrillRowsValues,
 } from './drill/drill_api'
 import { sortBy } from './adapter/table'
-import { normalizeChartConfig } from './helpers'
-import { labelWindowRows } from './window'
+import { normalizeChartConfig, withServerGrain } from './helpers'
+import { labelWindowRows, withLentPeriod, type NumberPeriod } from './window'
 
 /**
  * The server reads the dashboard's filter links to decide which query each
@@ -114,12 +114,16 @@ type ChartDataResponse = {
 	// comparison. `null` means the server asked and got no row. A missing key
 	// means the card's period does not allow that comparison
 	comparison_rows?: Record<string, number | null>
+	// the Period a dashboard lent a Number card that states none. Only the
+	// builder gets it: it renders the config it is editing, and a View's chart
+	// already holds it
+	period?: NumberPeriod
 	record_links?: RecordLinks
 	// an answer, not a failure: there is nothing to retry
 	not_permitted?: NotPermitted
 	user_permissions?: { doctype: string; documents: string[] }[]
-	// a team's Table Restriction, or a column blanked on the rows only desk
-	// allows, filtered these rows. Unlike `user_permissions`, it names nothing
+	// a team's Table Restriction filtered these rows. Unlike
+	// `user_permissions`, it names nothing
 	narrowed_by_permissions?: boolean
 	currency_symbols?: Session['site']['currency_symbols']
 	// the date this card's spans resolved against. A span is stored unresolved,
@@ -157,6 +161,8 @@ export type ChartSource = {
 		force: boolean,
 		filterContext: DashboardFilterContext | undefined,
 		page: number,
+		// they name the request, so the server can stop its query
+		headers?: Record<string, string>,
 	) => Promise<ChartDataResponse | undefined>
 	fetchCount?: (
 		filterContext: DashboardFilterContext | undefined,
@@ -180,6 +186,10 @@ export type ChartSource = {
 		rendered: ChartViewDoc,
 	) => DrillRowsSource
 	drillable?: boolean
+	// the source reads a saved chart through the View, which answers a reference
+	// it cannot hand over with Not Found or No Access (`refusalOf`). The builder's
+	// errors are about the config, not about the reader
+	refusable?: boolean
 	// the reader's own sort, for a source whose endpoint takes one. Unset, the
 	// Chart runs in its own order
 	readerOrder?: Ref<OrderByArgs[] | undefined>
@@ -197,10 +207,15 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 	// its request, and the chart the rows came from when they do not. A display
 	// option does not change the request, so it shows at once. An edit that
 	// changes the rows waits for them.
+	const lentPeriod = shallowRef<NumberPeriod>()
+	// the grain the server grouped each date column by, which is the only place
+	// an `auto` axis says what it was resolved to
+	const granularity = shallowRef<Record<string, string>>()
 	const doc = computed(() => {
 		const shown = answered.value
-		if (!shown || source.requestKey?.(filterContext()) === shown.key) return current.value
-		return shown.doc
+		const answers = !shown || source.requestKey?.(filterContext()) === shown.key
+		const chart = withLentPeriod(answers ? current.value : shown.doc, lentPeriod.value)
+		return withServerGrain(chart, granularity.value)
 	})
 	const result = ref<QueryResult>(emptyResult())
 	const sparklineResult = ref<QueryResult>()
@@ -216,6 +231,8 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 	// an empty array, not undefined, so the card shows Not Permitted even when the
 	// server names no doctypes
 	const notPermitted = ref<string[]>()
+	// the full name of the owner a Run-as-owner chart was refused as
+	const notPermittedRunAs = ref<string>()
 	const scopedBy = ref<{ doctype: string; documents: string[] }[]>()
 	const narrowedByPermissions = ref(false)
 	// a drill sends it back, so the rows behind the number are for the date the
@@ -231,6 +248,9 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 	const stale = ref(false)
 	const executing = ref(true)
 	const failed = ref(false)
+	// a failure the server gave as an answer: the chart is missing, or the reader
+	// may not read it. Retrying cannot change either
+	const refusal = ref<Refusal>()
 	const serverBusy = ref(false)
 	// a busy server has its own state, so it leaves this empty
 	const failure = ref('')
@@ -247,6 +267,8 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 	const pageSize = computed(() => (paged.value ? doc.value.config.limit || 100 : undefined))
 
 	let currentLoad = 0
+	// the load in flight. Aborting it asks the server to stop its query
+	let inFlight: AbortController | undefined
 	let lastRequestKey: string | undefined
 	// the request key without the page: a new request starts on page 1
 	let lastQuestion: string | undefined
@@ -261,6 +283,8 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 		result.value = emptyResult()
 		sparklineResult.value = undefined
 		comparisonRows.value = undefined
+		lentPeriod.value = undefined
+		granularity.value = undefined
 	}
 
 	async function load(force = false) {
@@ -281,14 +305,20 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 
 		executing.value = true
 		failed.value = false
+		refusal.value = undefined
 		serverBusy.value = false
 		failure.value = ''
 		notPermitted.value = undefined
+		notPermittedRunAs.value = undefined
 		scopedBy.value = undefined
 		narrowedByPermissions.value = false
 
 		const token = ++currentLoad
 		const isStale = () => token !== currentLoad
+		// a changed filter or sort replaces the load in flight, whose rows nobody
+		// will see
+		inFlight?.abort()
+		const controller = (inFlight = new AbortController())
 
 		// the rows that come back answer this copy, not later edits
 		const asked = copy(current.value)
@@ -302,12 +332,15 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 		// once.
 		const page = currentPage.value
 		const dataLoad = scheduleQueryExecution(
-			() => source.fetchData(force, filterContext(), page),
+			(headers) => source.fetchData(force, filterContext(), page, headers),
 			{
 				isStale,
 				priority: executionPriority.value,
+				signal: controller.signal,
 			},
 		)
+		// eslint-disable-next-line no-restricted-syntax -- awaited below, unless the chart's own load fails first. Its failure is then the one the card shows, and this one would go unhandled
+		dataLoad.catch(() => {})
 
 		try {
 			const placeholder = await docLoad
@@ -320,6 +353,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 
 			if (response.not_permitted) {
 				notPermitted.value = response.not_permitted.doctypes || []
+				notPermittedRunAs.value = response.not_permitted.run_as
 				clearChart()
 				ready.value = true
 				return
@@ -360,7 +394,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 				formattedRows: labelWindowRows(
 					formatResultRows(rows, response.granularity || {}),
 					chartDoc.chart_type,
-					chartDoc.config,
+					withLentPeriod(chartDoc, response.period).config,
 				),
 				columnOptions: rows.columns.map((column) => ({
 					label: column.name,
@@ -390,6 +424,8 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 			canExport.value = Boolean(response.can_export)
 			recordLinks.value = response.record_links
 			comparisonRows.value = response.comparison_rows
+			lentPeriod.value = response.period
+			granularity.value = response.granularity
 			scopedBy.value = response.user_permissions
 			narrowedByPermissions.value = Boolean(response.narrowed_by_permissions)
 			readOn.value = response.read_on
@@ -404,12 +440,30 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 			// a repeat
 			lastRequestKey = undefined
 			serverBusy.value = isServerBusyError(error)
+			refusal.value = source.refusable ? refusalOf(error) : undefined
 			failure.value = serverBusy.value ? '' : getErrorMessage(error)
 			failed.value = true
 			clearChart()
 		} finally {
-			if (!isStale()) executing.value = false
+			if (!isStale()) {
+				executing.value = false
+				inFlight = undefined
+			}
 		}
+	}
+
+	/**
+	 * Stop the load in flight: nobody is left to see its rows. The read is left
+	 * stale, so its next load runs again. Returns whether a load was stopped.
+	 */
+	function cancel() {
+		if (!inFlight) return false
+		inFlight.abort()
+		inFlight = undefined
+		currentLoad++
+		lastRequestKey = undefined
+		stale.value = true
+		return true
 	}
 
 	function goToPage(page: number) {
@@ -439,12 +493,16 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 	// even while an edit waits for its rows.
 	const drillSubject = computed<DrillSubject>(() => {
 		const rendered = doc.value
+		const x = AXIS_CHARTS.includes(rendered.chart_type)
+			? (rendered.config as any).x_axis?.dimension
+			: undefined
 		return {
 			chart: { chart_type: rendered.chart_type as ChartType, config: rendered.config },
 			title: rendered.title,
 			dimensions: drillDimensions.value,
 			canRows: drillCanRows.value,
 			readOn: readOn.value,
+			drawnGrain: x ? granularity.value?.[x.dimension_name || x.column_name] : undefined,
 			// the version of the rows. The document being edited does not hold it
 			modified: answered.value?.doc.modified,
 			fetch: (levels) => source.fetchDrillData(levels, filterContext(), rendered),
@@ -480,6 +538,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 		recordLinks,
 		comparisonRows,
 		notPermitted,
+		notPermittedRunAs,
 		scopedBy,
 		narrowedByPermissions,
 		drillSubject,
@@ -488,6 +547,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 		stale,
 		executing,
 		failed,
+		refusal,
 		serverBusy,
 		failure,
 		empty,
@@ -507,6 +567,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 		cancelDownload: download?.cancelDownload,
 
 		load,
+		cancel,
 	})
 }
 
@@ -640,12 +701,12 @@ function makeSavedChartView(
 			// query, the dashboard's filter links), so a read keeps its rows until
 			// Refresh.
 			requestKey: (filterContext) => stableStringify(request(filterContext)),
-			fetchData: (force, filterContext, page) =>
-				call('insights.api.view.get_chart_data', {
-					...request(filterContext),
-					force,
-					page,
-				}),
+			fetchData: (force, filterContext, page, headers) =>
+				call(
+					'insights.api.view.get_chart_data',
+					{ ...request(filterContext), force, page },
+					{ headers },
+				),
 			fetchCount: (filterContext, force) =>
 				call('insights.api.view.get_chart_count', { ...request(filterContext), force }),
 			fetchExport: (format, filterContext) =>
@@ -654,6 +715,7 @@ function makeSavedChartView(
 					format,
 				}),
 			readerOrder,
+			refusable: true,
 			// A drill reads rows, so a guest is not allowed it. The endpoint also
 			// refuses Guest.
 			drillable: session.isLoggedIn,
@@ -669,8 +731,15 @@ function makeSavedChartView(
 					read: (state) => fetchViewDrillData(drilled, drill_stack, state),
 					download: (state, format) =>
 						downloadViewDrillRows(drilled, drill_stack, state, format),
-					values: (column, search, rules) =>
-						fetchViewDrillRowsValues(drilled, drill_stack, column, search, rules),
+					values: (column, search, rules, granularity) =>
+						fetchViewDrillRowsValues(
+							drilled,
+							drill_stack,
+							column,
+							search,
+							rules,
+							granularity,
+						),
 					range: (column, rules) =>
 						fetchViewDrillRowsRange(drilled, drill_stack, column, rules),
 				}

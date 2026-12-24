@@ -13,12 +13,18 @@
 // strings they write have to be the same list.
 
 import dayjs from 'dayjs'
-import type { GranularityType } from '../helpers/constants'
-import { getFormattedDate } from '../query/helpers'
+import { AUTO_GRANULARITY, type GranularityType } from '../helpers/constants'
+import { getFormattedDate, periodStartAfter } from '../query/helpers'
 import { __, translatedTable } from '../translation'
 import type { ChartConfig, NumberChartConfig } from '../types/chart.types'
 import type { QueryResultRow } from '../types/query.types'
-import { buildSpan, parseSpan, SPAN_UNITS, type SpanUnit } from '../helpers/span_grammar'
+import {
+	buildSpan,
+	parseSpan,
+	SPAN_GRAINS,
+	SPAN_UNITS,
+	type SpanUnit,
+} from '../helpers/span_grammar'
 
 export const WINDOW_UNITS = SPAN_UNITS
 export type WindowUnit = SpanUnit
@@ -73,8 +79,12 @@ export function windowPeriods(span: WindowSpan): number {
 }
 
 /**
- * The shift that names the span before this one: the same span, moved back by
- * its own length, so the two spans meet and never overlap.
+ * What a `previous` comparison over this span is called.
+ *
+ * The span before this one is the same span, moved back by its own length, so
+ * the two meet and never overlap. A span of whole periods is named by those
+ * periods, as a grain's previous period is. A to-date span stops partway into
+ * its period, so the stretch before it is the same part of the period before.
  *
  * Only the caption reads this. Which row a comparison is answered from is the
  * server's word — it resolves the span while the query runs, which is the one
@@ -83,10 +93,15 @@ export function windowPeriods(span: WindowSpan): number {
  * `_comparison_shift` in `chart_query.py` is the same derivation, and the two
  * have to agree on every span `get_window` accepts.
  */
-export function previousWindowShift(span?: string): WindowShift | undefined {
+export function previousWindowLabel(span?: string): string | undefined {
 	const parsed = parseWindowSpan(span)
 	if (!parsed) return undefined
-	return { unit: parsed.unit, count: -windowPeriods(parsed) }
+	if (parsed.shape === 'to date') return windowShiftLabel({ unit: parsed.unit, count: -1 })
+
+	const periods = windowPeriods(parsed)
+	return periods === 1
+		? __('vs previous {0}', windowUnitLabel(parsed.unit))
+		: __('vs previous {0} {1}', String(periods), windowUnitLabel(parsed.unit, true))
 }
 
 /** The period a card reads. One of `span` or `grain`, plus an optional anchor. */
@@ -105,6 +120,7 @@ const unitLabels = translatedTable<Record<WindowUnit, { one: string; many: strin
 	quarter: { one: __('quarter'), many: __('quarters') },
 	year: { one: __('year'), many: __('years') },
 	'fiscal year': { one: __('fiscal year'), many: __('fiscal years') },
+	'fiscal quarter': { one: __('fiscal quarter'), many: __('fiscal quarters') },
 }))
 
 export function windowUnitLabel(unit: WindowUnit, many = false): string {
@@ -148,24 +164,28 @@ const choiceCopy = translatedTable<Record<string, string>>(() => ({
 	'to date:quarter': __('Quarter to date'),
 	'to date:year': __('Year to date'),
 	'to date:fiscal year': __('Fiscal year to date'),
+	'to date:fiscal quarter': __('Fiscal quarter to date'),
 	'current:day': __('Today'),
 	'current:week': __('This week'),
 	'current:month': __('This month'),
 	'current:quarter': __('This quarter'),
 	'current:year': __('This year'),
 	'current:fiscal year': __('This fiscal year'),
+	'current:fiscal quarter': __('This fiscal quarter'),
 	'last:day': __('Last N days'),
 	'last:week': __('Last N weeks'),
 	'last:month': __('Last N months'),
 	'last:quarter': __('Last N quarters'),
 	'last:year': __('Last N years'),
 	'last:fiscal year': __('Last N fiscal years'),
+	'last:fiscal quarter': __('Last N fiscal quarters'),
 	'grain:day': __('Latest day'),
 	'grain:week': __('Latest week'),
 	'grain:month': __('Latest month'),
 	'grain:quarter': __('Latest quarter'),
 	'grain:year': __('Latest year'),
 	'grain:fiscal year': __('Latest fiscal year'),
+	'grain:fiscal quarter': __('Latest fiscal quarter'),
 }))
 
 /** A run of choices under one heading, as the picker's Combobox reads them. */
@@ -217,7 +237,20 @@ export function periodOf(config: NumberChartConfig): NumberPeriod | undefined {
 	if (config.window?.span || config.window?.grain) return config.window
 
 	const grain = config.date_column?.granularity
-	return grain ? { grain } : undefined
+	// only an axis follows its span, and a card's picker writes no grain at all
+	return grain && grain !== AUTO_GRANULARITY ? { grain } : undefined
+}
+
+/**
+ * The chart as the server read it: with the Period a dashboard lent it, when it
+ * is a Number chart that states none of its own.
+ */
+export function withLentPeriod<T extends { chart_type: string; config: any }>(
+	chart: T,
+	period?: NumberPeriod,
+): T {
+	if (!period || chart.chart_type !== 'Number' || periodOf(chart.config)) return chart
+	return { ...chart, config: { ...chart.config, window: period } }
 }
 
 /**
@@ -264,7 +297,7 @@ export function periodOfChoice(choice: string, current?: NumberPeriod): NumberPe
 
 	if (choice.startsWith(GRAIN)) {
 		const unit = choice.slice(GRAIN.length) as WindowUnit
-		return { grain: WINDOW_GRAINS[unit] || (unit as GranularityType) }
+		return { grain: SPAN_GRAINS[unit] || (unit as GranularityType) }
 	}
 
 	// A choice nobody here wrote is a span, hand-authored or from a later
@@ -285,27 +318,8 @@ export function periodOfChoice(choice: string, current?: NumberPeriod): NumberPe
 
 /** The span unit a grain names, for reading a grain period back off a choice. */
 function grainUnit(grain: GranularityType): string {
-	const unit = WINDOW_UNITS.find((candidate) => WINDOW_GRAINS[candidate] === grain)
+	const unit = WINDOW_UNITS.find((candidate) => SPAN_GRAINS[candidate] === grain)
 	return unit || grain
-}
-
-const WINDOW_GRAINS: Record<WindowUnit, GranularityType> = {
-	day: 'day',
-	week: 'week',
-	month: 'month',
-	quarter: 'quarter',
-	year: 'year',
-	'fiscal year': 'fiscal_year',
-}
-
-/** One period of a unit, as dayjs steps it. */
-const UNIT_STEPS: Record<WindowUnit, [number, 'day' | 'week' | 'month' | 'year']> = {
-	day: [1, 'day'],
-	week: [1, 'week'],
-	month: [1, 'month'],
-	quarter: [3, 'month'],
-	year: [1, 'year'],
-	'fiscal year': [1, 'year'],
 }
 
 /**
@@ -320,15 +334,18 @@ export function formatWindowLabel(span: string, start: any): any {
 	const parsed = parseWindowSpan(span)
 	if (!parsed || !start) return start
 
-	const grain = WINDOW_GRAINS[parsed.unit]
+	const grain = SPAN_GRAINS[parsed.unit]
 	const first = getFormattedDate(String(start), grain)
 
 	const periods = windowPeriods(parsed)
 	if (periods < 2) return first
 
-	const [size, step] = UNIT_STEPS[parsed.unit]
-	const last = dayjs(String(start)).add(size * (periods - 1), step)
-	return `${first} – ${getFormattedDate(last.format('YYYY-MM-DD'), grain)}`
+	const last = periodStartAfter(
+		parsed.unit,
+		dayjs(String(start)).format('YYYY-MM-DD'),
+		periods - 1,
+	)
+	return `${first} – ${getFormattedDate(last, grain)}`
 }
 
 /**
@@ -352,19 +369,8 @@ export function labelWindowRows(
 	)
 }
 
-/** What a shifted span is called, when the author did not word it themselves. */
+/** What the same stretch one period back is called, when the author did not word it themselves. */
 export function windowShiftLabel(shift?: WindowShift): string | undefined {
-	if (!shift?.count || !WINDOW_UNITS.includes(shift.unit as WindowUnit)) return undefined
-
-	const away = Math.abs(shift.count)
-	const worded = windowUnitLabel(shift.unit as WindowUnit, away > 1)
-
-	if (shift.count < 0) {
-		return away === 1
-			? __('vs same period last {0}', worded)
-			: __('vs same period {0} {1} ago', String(away), worded)
-	}
-	return away === 1
-		? __('vs same period next {0}', worded)
-		: __('vs same period {0} {1} ahead', String(away), worded)
+	if (shift?.count !== -1 || !WINDOW_UNITS.includes(shift.unit as WindowUnit)) return undefined
+	return __('vs same period last {0}', windowUnitLabel(shift.unit as WindowUnit, false))
 }

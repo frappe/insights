@@ -6,7 +6,7 @@ import { ListView } from 'frappe-ui/experimental'
 import { Plus } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import NumberInput from '../components/NumberInput.vue'
-import { copy } from '../helpers'
+import { copy, formatNumber } from '../helpers'
 import session from '../session'
 import CreateTeamDialog from '../teams/CreateTeamDialog.vue'
 import ManageTeamDialog from '../teams/ManageTeamDialog.vue'
@@ -61,8 +61,8 @@ const listOptions = ref({
 			showEditTeamDialog.value = true
 		},
 		emptyState: {
-			title: __('No teams.'),
-			description: __('No teams to display.'),
+			title: __('No teams'),
+			description: __('A team gives its members access to data sources and tables.'),
 			button: session.user.is_admin
 				? {
 						label: __('Create Team'),
@@ -80,12 +80,12 @@ const editTeam = ref<Team | null>(null)
 </script>
 
 <template>
-	<div class="flex w-full flex-col gap-6 overflow-y-scroll p-8 px-10">
+	<div class="flex w-full flex-col gap-6 overflow-y-scroll p-8 px-10 max-sm:p-4">
 		<h1 class="text-2xl-semibold">Permissions</h1>
 
 		<SettingItem
 			label="Enable"
-			description="Enable permissions to restrict access to data sources & tables based on teams and users."
+			description="Restrict data sources and tables to the teams given access to them. Site DB data always follows desk permissions."
 		>
 			<Toggle v-model="settings.doc.enable_permissions" />
 		</SettingItem>
@@ -99,7 +99,10 @@ const editTeam = ref<Team | null>(null)
 
 		<SettingItem
 			label="Export Row Limit"
-			description="Maximum number of rows in a CSV or Excel download. Set to 0 for no limit. Default is 1,00,000"
+			:description="`Maximum number of rows in a CSV or Excel download. Set to 0 for no limit. Default is ${formatNumber(
+				100_000,
+				0,
+			)}`"
 		>
 			<NumberInput v-model="settings.doc.max_export_rows" class="w-28" />
 		</SettingItem>

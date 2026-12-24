@@ -12,6 +12,7 @@ import frappe
 
 import insights
 from insights.insights.doctype.insights_table_v3.insights_table_v3 import get_table_name
+from insights.utils import json_like
 
 # How a person asked for the table to be imported. A merge keeps these whatever happens to
 # the Data Store copy. Nothing else holds them, and only a person can type them again.
@@ -236,22 +237,24 @@ def drop_warehouse_table(data_source: str, table: str) -> None:
 
 def update_queries(data_source: str, renames: dict[str, str]) -> None:
     """Rewrite the table names referenced by the source/join/union operations of every query."""
-    queries = frappe.get_all(
-        "Insights Query v3",
-        filters={"operations": ["like", "%table_name%"]},
-        fields=["name", "operations"],
+    Query = frappe.qb.DocType("Insights Query v3")
+    queries = (
+        frappe.qb.from_(Query)
+        .select(Query.name, Query.operations)
+        .where(json_like(Query.operations, "%table_name%"))
+        .run()
     )
 
     updates = {}
-    for query in queries:
-        operations = frappe.parse_json(query.operations)
+    for name, operations in queries:
+        operations = frappe.parse_json(operations)
         if not operations:
             continue
 
         if not rewrite_table_names(operations, data_source, renames):
             continue
 
-        updates[query.name] = {"operations": frappe.as_json(operations)}
+        updates[name] = {"operations": frappe.as_json(operations)}
 
     frappe.db.bulk_update("Insights Query v3", updates, update_modified=False)
 

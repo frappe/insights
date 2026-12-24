@@ -3,6 +3,7 @@ import type { ChartTokens } from 'frappe-ui/charts'
 import {
 	colorScaleDirection,
 	deepEnd,
+	deviationFill,
 	fillAt,
 	magnitudeScale,
 	statusFill,
@@ -158,5 +159,30 @@ describe('rule fills', () => {
 	it('falls back when the ramp is too short to hold the slot', () => {
 		const short = { ...tokens, categorical: ['#2283c3', '#84c5f9'] } as typeof tokens
 		expect(statusFill('red', short).backgroundColor).toBe('var(--surface-gray-4)')
+	})
+})
+
+describe("fills against a column's normal", () => {
+	// @feature charts.table-deviation-formatting
+	it('takes the stops either side of the neutral middle, cool above and warm below', () => {
+		expect(deviationFill('above', 1, tokens)!.backgroundColor).toBe('#a9d2fb')
+		expect(deviationFill('above', 2, tokens)!.backgroundColor).toBe('#81b0de')
+		expect(deviationFill('below', 1, tokens)!.backgroundColor).toBe('#eec88c')
+		expect(deviationFill('below', 2, tokens)!.backgroundColor).toBe('#e09e62')
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('keeps the dark ink on every shade, so the number stays readable', () => {
+		for (const direction of ['above', 'below'] as const) {
+			for (const strength of [1, 2] as const) {
+				expect(deviationFill(direction, strength, tokens)!.color).toBe(tokens.insideLabel)
+			}
+		}
+	})
+
+	// @feature charts.table-deviation-formatting
+	it('paints nothing from a ramp too short to have two shades each side', () => {
+		const short = { ...tokens, diverging: ['#366ea3', '#fbf1c7', '#b5473f'] } as typeof tokens
+		expect(deviationFill('above', 2, short)).toBeUndefined()
 	})
 })

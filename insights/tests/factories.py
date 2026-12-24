@@ -22,6 +22,7 @@ TEST_WORKBOOK_TITLE = "Workbook Flow Test Workbook"
 TEST_QUERY_TITLE = "Workbook Flow Test Query"
 TEST_CHART_TITLE = "Workbook Flow Test Chart"
 TEST_DASHBOARD_TITLE = "Workbook Flow Test Dashboard"
+UUID_DOCTYPE = "Insights Test UUID Name"
 
 
 @contextmanager
@@ -66,6 +67,31 @@ def create_user(
             user.add_roles(role)
 
     return frappe.get_doc(DT.USER, email)
+
+
+def create_user_whose_id_is_not_their_email(email, roles=None):
+    """Return the ID of a new user whose ID is not their email, as every new user's is
+    from Frappe v17 (frappe#47933). Earlier Frappe names a user by their email, so the
+    user is made under a random ID. A rename would queue a job that rewrites owner fields
+    in every table and locks each table while later tests run."""
+    user = frappe.get_doc(
+        {"doctype": DT.USER, "email": email, "first_name": "Random", "send_welcome_email": 0}
+    )
+    # v17 gives test users email IDs when the app sets email_as_user_id_in_tests
+    user.flags.random_id = True
+    user_id = None
+    if int(frappe.__version__.split(".")[0]) < 17:
+        user_id = f"{frappe.generate_hash(length=10)}@id.example.com"
+        # v16 sets email to the ID in User.validate unless this flag is set
+        user.flags.skip_email_from_name = True
+    user.insert(ignore_permissions=True, set_name=user_id)
+    if roles:
+        user.add_roles(*roles)
+    if user.email != email:
+        # v16 before frappe 9e1029cfbf has no such flag, so put the email back past
+        # validate. The next save of the user sets it to the ID again.
+        frappe.db.set_value(DT.USER, user.name, "email", email, update_modified=False)
+    return user.name
 
 
 def create_test_user(email=USER_1, role="Insights User"):
@@ -962,3 +988,34 @@ def delete_test_workbooks():
 def cleanup_workbook_flow_fixtures():
     delete_test_workbooks()
     delete_test_users()
+
+
+def create_uuid_doctype(name=UUID_DOCTYPE):
+    """A DocType named by a MariaDB `uuid`, whose rows an Insights User reads only when they own them."""
+    if not frappe.db.exists("DocType", name):
+        frappe.get_doc(
+            {
+                "doctype": "DocType",
+                "name": name,
+                "module": "Insights",
+                "custom": 1,
+                "autoname": "UUID",
+                "fields": [{"fieldname": "title", "fieldtype": "Data", "label": "Title"}],
+                "permissions": [
+                    {"role": "System Manager", "read": 1, "write": 1, "create": 1},
+                    {"role": "Insights User", "read": 1, "if_owner": 1},
+                ],
+            }
+        ).insert()
+
+    table = {"data_source": "Site DB", "table": f"tab{name}"}
+    if not frappe.db.exists(DT.TABLE, table):
+        frappe.get_doc({"doctype": DT.TABLE, "label": name, **table}).insert(ignore_permissions=True)
+
+
+def delete_uuid_doctype(name=UUID_DOCTYPE):
+    frappe.db.delete("Insights Table Import Log", {"data_source": "Site DB", "table_name": f"tab{name}"})
+    frappe.db.delete(DT.TABLE, {"data_source": "Site DB", "table": f"tab{name}"})
+    frappe.delete_doc("DocType", name, force=True, ignore_permissions=True)
+    # deleting a DocType keeps its table, and the next run would read its rows
+    frappe.db.sql_ddl(f"drop table if exists `tab{name}`")

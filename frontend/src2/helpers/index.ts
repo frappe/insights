@@ -148,9 +148,11 @@ export function getErrorMessage(err: any) {
 	const sentence = err.messages?.filter((message: string) => message !== NO_SENTENCE).at(-1)
 	if (sentence) return asText(sentence)
 
-	// the exception line is not always last: DuckDB appends the offending SQL and a caret
+	// the exception line is not always last: DuckDB appends the offending SQL and a caret.
+	// It is found by the class raised, because a chained traceback lists its causes first
 	const lines: string[] = err.exc?.split('\n') ?? []
-	const excLine = lines.filter((line) => /^[\w.]+(Error|Exception): /.test(line)).at(-1)
+	const raised = err.exc_type || '\\w*(Error|Exception)'
+	const excLine = lines.filter((line) => new RegExp(`^([\\w]+\\.)*${raised}: `).test(line)).at(-1)
 	if (!excLine) return err.message || err.toString()
 	const message = excLine.split(': ').slice(1).join(': ')
 	const details = lines.slice(lines.lastIndexOf(excLine) + 1)
@@ -167,11 +169,31 @@ function asText(html: string) {
 		.replace(/&amp;/g, '&')
 }
 
+// A server's answer the reader has seen as a toast. It still rejects, so the
+// caller's next step does not run, but it needs no second report in the
+// console. A bug in the client keeps its stack trace there.
+const shownErrors = new WeakSet<object>()
+
 export function showErrorToast(err: Error, raise: false): void
 export function showErrorToast(err: Error, raise?: true): never
 export function showErrorToast(err: Error, raise = true) {
 	toast.error(getErrorMessage(err))
-	if (raise) throw err
+	if (!raise) return
+	if (isServerAnswer(err)) shownErrors.add(err)
+	throw err
+}
+
+// frappe-ui's request error carries the response's status or exception type
+function isServerAnswer(err: unknown): err is object {
+	return !!err && typeof err === 'object' && ('status' in err || 'exc_type' in err)
+}
+
+export function wasShown(err: unknown) {
+	return !!err && typeof err === 'object' && shownErrors.has(err)
+}
+
+export function dropShownRejection(event: PromiseRejectionEvent) {
+	if (wasShown(event.reason)) event.preventDefault()
 }
 
 export function downloadImage(element: HTMLElement, filename: string, scale = 2, options = {}) {
@@ -208,14 +230,24 @@ export function toNumber(value: any): number | null {
 
 // `precision` is left out, not zeroed, when nobody states one: a caller asking
 // for no decimals means no decimals, and `0 || guess` swallowed that.
-export function formatNumber(number: number, precision?: number): string {
+export function formatNumber(
+	number: number,
+	precision?: number,
+	frappeNumberFormat?: string,
+): string {
 	if (isNaN(number)) return String(number)
 	precision = precision ?? guessPrecision(number)
-	const locale = session.site?.country == 'India' ? 'en-IN' : session.user?.locale
-	return new Intl.NumberFormat(locale || 'en-US', {
+	return new Intl.NumberFormat(getLocale(frappeNumberFormat), {
 		minimumFractionDigits: precision,
 		maximumFractionDigits: precision,
 	}).format(number)
+}
+
+// Frappe's number format, such as `#,##,###.##`, picks the grouping, as in Desk.
+// A currency that states none groups by the site's.
+function getLocale(frappeNumberFormat?: string) {
+	if ((frappeNumberFormat || session.site?.number_format) == '#,##,###.##') return 'en-IN'
+	return session.user?.locale || 'en-US'
 }
 
 export type FormatUnits = {
@@ -223,6 +255,9 @@ export type FormatUnits = {
 	scale: number
 	prefix: string
 	suffix: string
+	frappe_number_format?: string
+	// the places an amount prints when nothing states its own
+	decimals?: number
 }
 
 const NO_UNITS: FormatUnits = { scale: 1, prefix: '', suffix: '' }
@@ -237,24 +272,43 @@ export function getFormatUnits(format?: DataFormat, code?: string | null): Forma
 
 	const resolved = code === undefined ? session.site?.currency : code
 	const currency = resolved ? session.site?.currency_symbols?.[resolved] : undefined
-	if (!currency?.symbol) return NO_UNITS
+	if (!currency) return NO_UNITS
+	const units = {
+		...NO_UNITS,
+		frappe_number_format: currency.number_format,
+		decimals:
+			session.site?.currency_precision ??
+			numberFormatPlaces(currency.number_format || session.site?.number_format),
+	}
+	if (!currency.symbol) return units
 	return currency.symbol_on_right
-		? { scale: 1, prefix: '', suffix: ` ${currency.symbol}` }
-		: { scale: 1, prefix: `${currency.symbol} `, suffix: '' }
+		? { ...units, suffix: ` ${currency.symbol}` }
+		: { ...units, prefix: `${currency.symbol} ` }
+}
+
+// Desk's `get_number_format_info`: the digits after the format's decimal mark.
+const NO_DECIMAL_MARK = ['#.###', '#,###']
+const COMMA_DECIMAL_MARK = ['#.###,##', '# ###,##']
+function numberFormatPlaces(format?: string) {
+	if (!format) return 2
+	if (NO_DECIMAL_MARK.includes(format)) return 0
+	const mark = COMMA_DECIMAL_MARK.includes(format) ? ',' : '.'
+	return format.split(mark)[1]?.length ?? 0
 }
 
 export function guessPrecision(number: number) {
 	if (!number || isNaN(number)) return 0
 	// eg. 1.0 precision = 1, 1.00 precision = 2
-	const str = number.toString()
+	// Fifteen digits drop binary noise, such as 0.279 * 100 = 27.900000000000002.
+	const str = Number(number.toPrecision(15)).toString()
 	const decimalIndex = str.indexOf('.')
 	if (decimalIndex === -1) return 0
 	return Math.min(str.length - decimalIndex - 1, 2)
 }
 
-export function getShortNumber(number: number, precision = 0) {
-	const locale = session.site?.country == 'India' ? 'en-IN' : session.user?.locale
-	let formatted = new Intl.NumberFormat(locale || 'en-US', {
+export function getShortNumber(number: number, precision = 0, frappeNumberFormat?: string) {
+	const locale = getLocale(frappeNumberFormat)
+	let formatted = new Intl.NumberFormat(locale, {
 		notation: 'compact',
 		maximumFractionDigits: precision,
 	}).format(number)
@@ -416,7 +470,11 @@ export function attachRealtimeListener(event: string, callback: (...args: any[])
 	})
 }
 
-export function createHeaders(columns: QueryResultColumn[]) {
+/** `columnLabel` names a plain column's header. A pivoted column is named by its parts. */
+export function createHeaders(
+	columns: QueryResultColumn[],
+	columnLabel: (name: string) => string = (name) => name,
+) {
 	const nestedColumns = columns.filter((column) => column.name.includes('___'))
 	const levels = nestedColumns.length ? nestedColumns[0].name.split('___').length : 1
 
@@ -441,7 +499,7 @@ export function createHeaders(columns: QueryResultColumn[]) {
 			const isLast = level === levels - 1
 
 			headerRow.push({
-				label: isNested ? column.parts[level] : isLast ? column.name : '',
+				label: isNested ? column.parts[level] : isLast ? columnLabel(column.name) : '',
 				level,
 				isLast,
 				column: column,

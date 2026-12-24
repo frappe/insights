@@ -16,11 +16,13 @@ import re
 
 import frappe
 from frappe.utils import add_days, now_datetime
+from pypika.terms import Criterion
 
 from insights.api.ai.lineage import charts_reading, dashboards_showing
 from insights.api.dashboards import dashboard_view_counts
 from insights.decorators import insights_whitelist
 from insights.insights.doctype.insights_table_v3.insights_table_v3 import get_stored_columns
+from insights.utils import json_like, json_text
 
 WORKBOOK = "Insights Workbook"
 QUERY = "Insights Query v3"
@@ -114,9 +116,14 @@ def _search_doctype(doctype: str, fields: list[str], term: str, limit: int) -> l
     pattern = f"%{_escape_wildcards(term)}%"
     has_workbook = doctype != WORKBOOK
 
+    # every searched doctype has a title first and JSON fields after it
+    or_filters = {"title": ["like", pattern]}
+    if names := _json_matches(doctype, fields[1:], pattern):
+        or_filters["name"] = ["in", names]
+
     rows = frappe.get_list(
         doctype,
-        or_filters={field: ["like", pattern] for field in fields},
+        or_filters=or_filters,
         fields=["name", "title", "modified", *(["workbook"] if has_workbook else []), *fields[1:]],
         order_by="modified desc",
         limit=limit,
@@ -143,25 +150,34 @@ def _search_doctype(doctype: str, fields: list[str], term: str, limit: int) -> l
     return hits
 
 
+def _json_matches(doctype: str, fields: list[str], pattern: str) -> list[str]:
+    """The names of the documents whose JSON `fields` match `pattern`.
+
+    Matched outside `get_list`, whose filters cannot LIKE a JSON column on PostgreSQL. The
+    `get_list` that reads the hits still decides which of them the caller may read.
+    """
+    if not fields:
+        return []
+    table = frappe.qb.DocType(doctype)
+    return (
+        frappe.qb.from_(table)
+        .select(table.name)
+        .where(Criterion.any(json_like(table[field], pattern) for field in fields))
+        .run(pluck=True)
+    )
+
+
 def _match(row: frappe._dict, fields: list[str], term: str) -> tuple[str, str]:
     """The field that matched and a snippet of it, title first."""
     needle = term.lower()
     for field in fields:
-        text = _as_text(row.get(field))
+        text = json_text(row.get(field))
         if needle in text.lower():
             return field, _snippet(text, term)
 
     # the database matched on a collation python does not share (accents, case
     # folding), so name the field that was searched first and quote it plainly
-    return fields[0], _snippet(_as_text(row.get(fields[0])), term)
-
-
-def _as_text(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    return frappe.as_json(value)
+    return fields[0], _snippet(json_text(row.get(fields[0])), term)
 
 
 def _snippet(text: str, term: str) -> str:

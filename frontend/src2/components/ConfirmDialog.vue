@@ -19,7 +19,7 @@
 				<Button @click="show = false">Cancel</Button>
 				<Button
 					variant="solid"
-					:theme="$props.theme"
+					:theme="props.theme"
 					@click="onConfirm"
 					:loading="isLoading"
 				>
@@ -29,42 +29,39 @@
 		</template>
 	</Dialog>
 </template>
-<script>
-import { ErrorMessage, FormControl } from 'frappe-ui'
+<script setup lang="ts">
+import { Button, Dialog, ErrorMessage, FormControl } from 'frappe-ui'
+import { ref, watch } from 'vue'
+import { runConfirm } from '../helpers/run_confirm'
 
-export default {
-	name: 'ConfirmDialog',
-	props: ['title', 'message', 'theme', 'fields', 'onSuccess', 'primaryActionLabel'],
-	data() {
-		return {
-			show: true,
-			error: null,
-			isLoading: false,
-			values: {},
-		}
-	},
-	components: { FormControl, ErrorMessage },
-	methods: {
-		onConfirm() {
-			this.error = null
-			this.isLoading = true
-			try {
-				let result = this.onSuccess({ hide: this.hide, values: this.values })
-				if (result?.then) {
-					result
-						.then(() => (this.isLoading = false))
-						.catch((error) => (this.error = error))
-				}
-			} catch (error) {
-				this.error = error
-			} finally {
-				this.isLoading = false
-				this.hide()
-			}
-		},
-		hide() {
-			this.show = false
-		},
-	},
+// `<script setup>`, so each component is imported: a desk island registers no
+// global components, and Duplicate's confirm shows there too
+const props = defineProps<{
+	title?: string
+	message?: string
+	theme?: 'gray' | 'blue' | 'green' | 'red'
+	fields?: any[]
+	onSuccess: (context: { hide: () => void; values: Record<string, any> }) => any
+	primaryActionLabel?: string
+	onClose?: () => void
+}>()
+
+const show = ref(true)
+const error = ref<any>(null)
+const isLoading = ref(false)
+const values = ref<Record<string, any>>({})
+
+function hide() {
+	show.value = false
+}
+
+watch(show, (open) => !open && props.onClose?.())
+
+function onConfirm() {
+	return runConfirm(() => props.onSuccess({ hide, values: values.value }), {
+		hide,
+		setLoading: (loading) => (isLoading.value = loading),
+		setError: (err) => (error.value = err),
+	})
 }
 </script>

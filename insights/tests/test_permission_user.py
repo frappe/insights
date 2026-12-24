@@ -36,6 +36,11 @@ WORKBOOK_TITLE = "Permission User Test Workbook"
 TODO_PREFIX = "Permission User Test"
 
 
+def met_condition():
+    """What `InsightsAlert.run_query` answers when the condition is met, with no rows."""
+    return frappe._dict(condition_met=True, rows=[], count=0, query_title="Todos")
+
+
 def todo_operations():
     return [
         {
@@ -67,18 +72,18 @@ class TestPreviewKeyNamesItsUser(InsightsIntegrationTestCase):
     def test_a_preview_key_names_the_user_it_was_cut_for(self):
         from insights.preview_key import cache_key, generate_preview_key
 
-        with as_user(PUBLISHER), generate_preview_key("some-dashboard") as key:
+        with generate_preview_key("some-dashboard", PUBLISHER) as key:
             stored = frappe.cache.get_value(cache_key(key))
 
         self.assertEqual(stored, {"dashboard": "some-dashboard", "user": PUBLISHER})
 
 
-def error_log_operations():
-    """A query over `tabError Log`, which an Insights User may not read at all."""
+def deleted_document_operations():
+    """A query over `tabDeleted Document`, which an Insights User may not read at all."""
     return [
         {
             "type": "source",
-            "table": {"type": "table", "data_source": "Site DB", "table_name": "tabError Log"},
+            "table": {"type": "table", "data_source": "Site DB", "table_name": "tabDeleted Document"},
         }
     ]
 
@@ -120,7 +125,7 @@ class TestAlertRunsAsItsEnabler(InsightsIntegrationTestCase):
         delete_workbooks(title_prefix=WORKBOOK_TITLE)
         delete_users(PUBLISHER, EDITOR)
 
-    def create_alert(self, author=PUBLISHER, query=None):
+    def create_alert(self, author=PUBLISHER, query=None, condition="q['status'] == 'Open'"):
         with as_user(author), db_connections():
             alert = frappe.get_doc(
                 {
@@ -131,7 +136,7 @@ class TestAlertRunsAsItsEnabler(InsightsIntegrationTestCase):
                     "recipients": PUBLISHER,
                     "frequency": "Daily",
                     "custom_condition": 1,
-                    "condition": "q['status'] == 'Open'",
+                    "condition": condition,
                     "message": "{{ rows }}",
                 }
             ).insert()
@@ -151,7 +156,7 @@ class TestAlertRunsAsItsEnabler(InsightsIntegrationTestCase):
         from insights.insights.doctype.insights_alert.insights_alert import send_alerts
 
         alert = self.create_alert()
-        self.repoint_query(error_log_operations())
+        self.repoint_query(deleted_document_operations())
 
         # `send_alerts` rolls back on error. Commit the alert and its query so
         # they still exist after the failure.
@@ -193,8 +198,7 @@ class TestAlertRunsAsItsEnabler(InsightsIntegrationTestCase):
             with (
                 as_user("Administrator"),
                 permission_user(alert.permission_user),
-                patch.object(InsightsAlert, "evaluate_condition", return_value=True),
-                patch.object(InsightsAlert, "get_message_context", return_value={"rows": [], "count": 0}),
+                patch.object(InsightsAlert, "run_query", return_value=met_condition()),
                 patch("frappe.sendmail") as sendmail,
             ):
                 frappe.get_doc("Insights Alert", alert.name).send_alert()
@@ -216,8 +220,7 @@ class TestAlertRunsAsItsEnabler(InsightsIntegrationTestCase):
         frappe.db.set_value("Insights Alert", alert.name, "last_execution", None)
         frappe.db.commit()  # nosemgrep
         with (
-            patch.object(InsightsAlert, "evaluate_condition", return_value=True),
-            patch.object(InsightsAlert, "get_message_context", return_value={"rows": [], "count": 0}),
+            patch.object(InsightsAlert, "run_query", return_value=met_condition()),
             patch("frappe.sendmail") as sendmail,
         ):
             send_alerts()
@@ -231,7 +234,7 @@ class TestAlertRunsAsItsEnabler(InsightsIntegrationTestCase):
         recipients, subject, message = mails[0]
         self.assertEqual(recipients, [PUBLISHER])
         self.assertEqual(subject, f"Insights Alert stopped: {alert.title}")
-        self.assertIn(EDITOR, message)
+        self.assertIn("Perm Editor", message)
         self.assertIn(cause, message)
         self.assertNotIn("try again", message)
         self.assertEqual(frappe.db.get_value("Insights Alert", alert.name, "disabled"), 1)
@@ -330,7 +333,8 @@ class TestAlertRunsAsItsEnabler(InsightsIntegrationTestCase):
 
     # @feature alerts.enable
     def test_a_query_swapped_after_validation_still_runs_as_the_enabler(self):
-        alert = self.create_alert()
+        # a condition both tables can answer, because the rows come from the same run
+        alert = self.create_alert(condition="q['name'] != ''")
 
         # the owner repoints the query at `tabUser` once validate() has passed it
         self.repoint_query(user_operations())

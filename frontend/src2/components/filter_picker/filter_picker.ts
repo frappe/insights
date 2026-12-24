@@ -4,18 +4,33 @@
 // overview row prints.
 
 import type { Component } from 'vue'
-import { FIELDTYPES, type FilterType } from '../../helpers/constants'
+import { FIELDTYPES, type FilterType, type GranularityType } from '../../helpers/constants'
 import dayjs from '../../helpers/dayjs'
-import { endOfPeriod, shiftPeriods, startOfPeriod } from '../../helpers/calendar'
 import {
 	buildSpan,
+	buildTimeSpan,
 	parseSpan,
+	parseTimeSpan,
+	SPAN_STEPS,
 	SPAN_UNITS,
 	spanUnitOf,
+	TIME_UNITS,
+	timeUnitOf,
 	type SpanShape,
 	type SpanUnit,
+	type TimeUnit,
 } from '../../helpers/span_grammar'
-import { column, filter_group } from '../../query/helpers'
+import {
+	column,
+	filter_group,
+	fiscalPeriodStart,
+	fiscalQuarterName,
+	fiscalYearStarting,
+	periodStartAfter,
+	shiftDate,
+	getFormattedDate,
+	startOfConfiguredWeek,
+} from '../../query/helpers'
 import { __, translatedTable } from '../../translation'
 import type {
 	ColumnDataType,
@@ -32,6 +47,26 @@ export type Filter = {
 	column: QueryResultColumn
 	operator: FilterOperator
 	value: FilterValue
+}
+
+/**
+ * A value a dashboard filter lists: `possible` when the other filters leave rows
+ * for it, `excluded` when they leave none.
+ */
+export type ListedValue = { value: string; state: 'possible' | 'excluded' }
+
+/**
+ * What a column's filter lists to pick from. With `granularity`, the periods
+ * the column has rows in, as each period's first day, newest first. A plain
+ * value is possible.
+ */
+export type ValuesProvider = (
+	column: QueryResultColumn,
+) => (search: string, granularity?: GranularityType) => Promise<Array<string | ListedValue>>
+
+/** A host may list plain values, numbers included; each of those is possible. */
+export function listedValue(value: string | ListedValue): ListedValue {
+	return value && typeof value === 'object' ? value : { value, state: 'possible' }
 }
 
 export type FilterKind = 'text' | 'number' | 'date'
@@ -121,6 +156,7 @@ export const FILTER_TYPE_KINDS: Record<FilterType, FilterKind> = {
 	String: 'text',
 	Number: 'number',
 	Date: 'date',
+	Datetime: 'date',
 }
 
 /** No kind's table holds every operator, so a rule written elsewhere may name one it has not. */
@@ -157,7 +193,15 @@ export function textRule(
  * their own, so the keyboard reaches a relative span the way it reaches
  * everything else.
  */
-export type Stage = 'overview' | 'column' | 'operator' | 'value' | 'relative' | 'unit'
+export type Stage =
+	| 'overview'
+	| 'column'
+	| 'operator'
+	| 'value'
+	| 'relative'
+	| 'unit'
+	| 'period'
+	| 'quarter'
 
 /** One row of a stage's list. */
 export type ListItem = {
@@ -177,7 +221,43 @@ export type ListItem = {
 	removable?: boolean
 	/** a divider above the row */
 	separated?: boolean
+	/** a › button at the end that opens the row's own list */
+	opens?: boolean
+	/** a › at the end: picking the row opens the next stage */
+	next?: boolean
+	/** a heading above the row, the first of its group */
+	group?: string
+	/** a value the other filters leave no rows for */
+	dimmed?: boolean
 	filter?: Filter
+}
+
+/**
+ * The rows of a multi-select over values: those ticked when the stage opened,
+ * then the values the other filters leave, then those they exclude, dimmed
+ * under the heading No data. A reader may still pick an excluded value,
+ * and a ticked one reads as ticked whatever its state.
+ */
+export function valueRows(ticked: string[], listed: ListedValue[], picked: string[]): ListItem[] {
+	const rest = listed.filter(({ value }) => !ticked.includes(value))
+	const row = (value: string): ListItem => ({
+		key: `v:${value}`,
+		label: value,
+		tick: true,
+		checked: picked.includes(value),
+	})
+	const excluded = rest
+		.filter(({ state }) => state === 'excluded')
+		.map(({ value }, i) => ({
+			...row(value),
+			dimmed: !picked.includes(value),
+			group: i === 0 ? __('No data') : undefined,
+		}))
+	return [
+		...ticked.map(row),
+		...rest.filter(({ state }) => state !== 'excluded').map(({ value }) => row(value)),
+		...excluded,
+	]
 }
 
 /**
@@ -257,20 +337,26 @@ export function numberPreview(op: OperatorDef, value: number | [number, number])
 
 const DATE_FORMAT = 'YYYY-MM-DD'
 
-export { SPAN_UNITS, type SpanUnit } from '../../helpers/span_grammar'
+export { SPAN_GRAINS, SPAN_UNITS, type SpanUnit } from '../../helpers/span_grammar'
 /** The unit a typed word names, as the picker's own vocabulary calls it. */
 export const unitOf = spanUnitOf
 
-const unitLabels = translatedTable<Record<SpanUnit, [string, string]>>(() => ({
+/** A unit a relative span counts in: a whole period, or a minute or an hour. */
+export type RelativeUnit = SpanUnit | TimeUnit
+
+const unitLabels = translatedTable<Record<RelativeUnit, [string, string]>>(() => ({
+	minute: [__('minute'), __('minutes')],
+	hour: [__('hour'), __('hours')],
 	day: [__('day'), __('days')],
 	week: [__('week'), __('weeks')],
 	month: [__('month'), __('months')],
 	quarter: [__('quarter'), __('quarters')],
 	year: [__('year'), __('years')],
 	'fiscal year': [__('fiscal year'), __('fiscal years')],
+	'fiscal quarter': [__('fiscal quarter'), __('fiscal quarters')],
 }))
 
-function unitWords(unit: SpanUnit, count: number): string {
+function unitWords(unit: RelativeUnit, count: number): string {
 	const [one, many] = unitLabels()[unit]
 	return count === 1 ? one : `${count} ${many}`
 }
@@ -306,7 +392,7 @@ export type SpanDirection = Extract<SpanShape, 'last' | 'next' | 'current'>
 export type RelativeForm = {
 	direction: SpanDirection
 	count: number
-	unit: SpanUnit
+	unit: RelativeUnit
 	includeCurrent: boolean
 }
 
@@ -327,58 +413,50 @@ export const datePresets = translatedTable<Array<{ label: string; span: string }
 	{ label: __('Fiscal year to date'), span: 'fiscal year to date' },
 ])
 
-export function isPreset(span: string): boolean {
-	return datePresets().some((p) => p.span === span)
-}
-
-/** The span a relative form is written as. */
-export function spanOf(form: RelativeForm): string {
-	return buildSpan({ ...form, shape: form.direction })
-}
-
 /**
- * `get_window` in dayjs, for the range the calendar and the notes print.
- *
- * The periods are the site's own, its week start and its fiscal year, because
- * this range is a preview of the rows the server will return, and the server
- * counts by those.
+ * The presets a Datetime dashboard filter lists before the date ones. Each is
+ * a span `parse_time_span` reads on the server, so it ends when the chart is read.
  */
-export function resolveSpan(span: string, anchor?: string): [string, string] {
-	const today = anchor ? dayjs(anchor) : dayjs()
+export const timePresets = translatedTable<Array<{ label: string; span: string }>>(() => [
+	{ label: __('Last 15 minutes'), span: 'last 15 minutes' },
+	{ label: __('Last 1 hour'), span: 'last 1 hour' },
+	{ label: __('Last 6 hours'), span: 'last 6 hours' },
+	{ label: __('Last 24 hours'), span: 'last 24 hours' },
+])
 
-	const form = parseSpan(span)
-	if (!form) return [span, span]
-
-	const currentStart = startOfPeriod(today, form.unit)
-
-	if (form.shape === 'to date') {
-		return [currentStart.format(DATE_FORMAT), today.format(DATE_FORMAT)]
-	}
-
-	if (form.shape === 'current') {
-		return [currentStart.format(DATE_FORMAT), endOfPeriod(today, form.unit).format(DATE_FORMAT)]
-	}
-
-	if (form.shape === 'last') {
-		// N whole periods, the last of them ending the day before the current
-		// one starts, unless the current one is asked for too.
-		const from = shiftPeriods(currentStart, form.unit, -form.count)
-		const to = form.includeCurrent
-			? endOfPeriod(today, form.unit)
-			: currentStart.subtract(1, 'day')
-		return [from.format(DATE_FORMAT), to.format(DATE_FORMAT)]
-	}
-
-	const nextStart = shiftPeriods(currentStart, form.unit, 1)
-	const from = form.includeCurrent ? currentStart : nextStart
-	const to = shiftPeriods(nextStart, form.unit, form.count).subtract(1, 'day')
-	return [from.format(DATE_FORMAT), to.format(DATE_FORMAT)]
+/** The presets the `within` stage lists: the time ones first where the filter keeps a time. */
+export function presetsFor(withTime?: boolean) {
+	return withTime ? [...timePresets(), ...datePresets()] : datePresets()
 }
 
-/** A span in the picker's words: `Today`, `Last 7 days`, `Next 2 weeks`. */
+export function isPreset(span: string): boolean {
+	return presetsFor(true).some((p) => p.span === span)
+}
+
+function isTimeUnit(unit: RelativeUnit): unit is TimeUnit {
+	return (TIME_UNITS as readonly string[]).includes(unit)
+}
+
+/** The span a relative form is written as. A minute or an hour span has no current period. */
+export function spanOf(form: RelativeForm): string {
+	const unit = form.unit
+	if (isTimeUnit(unit)) {
+		const shape = form.direction === 'next' ? 'next' : 'last'
+		return buildTimeSpan({ shape, count: form.count, unit })
+	}
+	return buildSpan({ ...form, unit, shape: form.direction })
+}
+
+/** A span in the picker's words: `Today`, `Last 7 days`, `Next 2 weeks`, `Last 90 minutes`. */
 export function spanLabel(span: string): string {
-	const preset = datePresets().find((p) => p.span === span)
+	const preset = presetsFor(true).find((p) => p.span === span)
 	if (preset) return preset.label
+
+	const time = parseTimeSpan(span)
+	if (time) {
+		const phrase = unitWords(time.unit, time.count)
+		return time.shape === 'last' ? __('Last {0}', phrase) : __('Next {0}', phrase)
+	}
 
 	const form = parseSpan(span)
 	if (!form) return span
@@ -390,15 +468,7 @@ export function spanLabel(span: string): string {
 	return form.includeCurrent ? `${label} ${__('(include current)')}` : label
 }
 
-/** A span as the days it covers, through the one date formatter. */
-export function spanDates(value: FilterValue, anchor?: string): string {
-	const timespan = timespanOf(value)
-	if (!timespan) return ''
-	const [from, to] = resolveSpan(timespan.span, anchor || timespan.anchor)
-	return formatDate(from, to)
-}
-
-/** The directions the `Relative…` row opens onto. */
+/** The directions the `Relative` row opens onto. */
 export const relativeDirections = translatedTable<Array<{ key: SpanDirection; label: string }>>(
 	() => [
 		{ key: 'last', label: __('Last') },
@@ -407,19 +477,164 @@ export const relativeDirections = translatedTable<Array<{ key: SpanDirection; la
 	],
 )
 
-/** The unit rows the last stage of a relative span lists, the count folded in. */
-export function unitRows(form: RelativeForm): Array<{ label: string; span: string }> {
-	return SPAN_UNITS.map((unit) => ({
-		label: form.direction === 'current' ? unitLabels()[unit][0] : unitWords(unit, form.count),
-		span: spanOf({ ...form, unit }),
-	}))
+/**
+ * The unit rows the last stage of a relative span lists, the count folded in.
+ * Minutes and hours come first where the filter keeps a time, and only for a
+ * `last` or `next` span.
+ */
+export function unitRows(
+	form: RelativeForm,
+	withTime?: boolean,
+): Array<{ label: string; span: string }> {
+	const units: RelativeUnit[] =
+		withTime && form.direction !== 'current' ? [...TIME_UNITS, ...SPAN_UNITS] : [...SPAN_UNITS]
+	return units.map((unit) => {
+		const words =
+			form.direction === 'current' ? unitLabels()[unit][0] : unitWords(unit, form.count)
+		return {
+			label: words.charAt(0).toUpperCase() + words.slice(1),
+			span: spanOf({ ...form, unit }),
+		}
+	})
 }
 
 /** The one row the `within` stage lists past its presets. */
 export const relativeRow = translatedTable<{ key: string; label: string }>(() => ({
 	key: 'relative',
-	label: __('Relative…'),
+	label: __('Relative'),
 }))
+
+/**
+ * A whole period, by the span unit that names it and the day it starts. The
+ * date stage lists these, and a pick is written as the period's own span
+ * anchored inside it: `{ span: 'current fiscal quarter', anchor: '2025-07-01' }`.
+ */
+export const PERIOD_UNITS = ['year', 'fiscal year', 'quarter', 'fiscal quarter', 'month'] as const
+export type PeriodUnit = (typeof PERIOD_UNITS)[number]
+export type Period = { unit: PeriodUnit; start: string }
+
+/** The lists the date stage opens onto. A year opens onto its own quarters. */
+export type PeriodList = 'year' | 'fiscal year' | 'month'
+export const periodLists = translatedTable<Array<{ unit: PeriodList; label: string }>>(() => [
+	{ unit: 'year', label: __('Year') },
+	{ unit: 'fiscal year', label: __('Fiscal year') },
+	{ unit: 'month', label: __('Month') },
+])
+
+export const QUARTER_OF: Record<'year' | 'fiscal year', PeriodUnit> = {
+	year: 'quarter',
+	'fiscal year': 'fiscal quarter',
+}
+export const YEAR_OF: Partial<Record<PeriodUnit, 'year' | 'fiscal year'>> = {
+	quarter: 'year',
+	'fiscal quarter': 'fiscal year',
+}
+
+function isPeriodUnit(unit: string): unit is PeriodUnit {
+	return (PERIOD_UNITS as readonly string[]).includes(unit)
+}
+
+/** The day the period of `unit` that `date` falls in starts on. */
+export function periodStart(unit: PeriodUnit, date: string): string {
+	if (unit === 'fiscal year' || unit === 'fiscal quarter')
+		return fiscalPeriodStart(date, SPAN_STEPS[unit][0])
+	const d = dayjs(date).startOf('month')
+	return d.subtract(d.month() % SPAN_STEPS[unit][0], 'month').format(DATE_FORMAT)
+}
+
+/** The days a period covers, as its row's note reads them: `Apr – Jun`, or `6 Apr – 5 Jul`. */
+export function periodMonths(period: Period): string {
+	const start = dayjs(period.start)
+	const end = dayjs(periodStartAfter(period.unit, period.start, 1)).subtract(1, 'day')
+	const format = start.date() === 1 ? 'MMM' : 'D MMM'
+	return `${start.format(format)} – ${end.format(format)}`
+}
+
+/** `2025`, `FY 2025-26`, `Q3 2025`, `Q2 FY25-26`, `Sep 2025`. */
+export function periodLabel(unit: PeriodUnit, date: string): string {
+	if (unit === 'fiscal quarter') return fiscalQuarterName(date)
+	if (unit === 'fiscal year') return getFormattedDate(date, 'fiscal_year')
+	if (unit === 'quarter') return dayjs(date).format('[Q]Q YYYY')
+	if (unit === 'month') return dayjs(date).format('MMM YYYY')
+	return dayjs(date).format('YYYY')
+}
+
+/** The key a period's row goes by, on whichever list it sits in. */
+export function periodKey(period: Period): string {
+	return `period:${period.unit}:${period.start}`
+}
+
+/** The rule that keeps one whole period. */
+export function periodRule(period: Period): { operator: FilterOperator; value: Timespan } {
+	return { operator: 'within', value: { span: `current ${period.unit}`, anchor: period.start } }
+}
+
+/**
+ * The period a `within` value names whole, if it names one: a `current` span
+ * anchored to a day. "3 months ago" is written so too, and reads as its month.
+ */
+function periodOf(timespan: Timespan): Period | undefined {
+	if (!timespan.anchor) return undefined
+	const span = parseSpan(timespan.span)
+	if (span?.shape !== 'current' || !isPeriodUnit(span.unit)) return undefined
+	// the server moves the anchor before it finds the period, so this does too
+	const shift = timespan.shift
+	const by = shift?.unit && spanUnitOf(shift.unit)
+	const anchor = by ? shiftDate(timespan.anchor, by, shift!.count || 0) : timespan.anchor
+	return { unit: span.unit, start: periodStart(span.unit, anchor) }
+}
+
+/** The period a typed label names: any label `periodLabel` prints, in any case. */
+export function parsePeriod(raw: string): Period | undefined {
+	const text = raw.trim().toLowerCase().replace(/\s+/g, ' ')
+	const fiscalStart = (year: string) => {
+		// a two-digit year is the one nearest this year: `FY99-00` is 1999, not 2099
+		const now = dayjs().year()
+		const start =
+			year.length === 4
+				? Number(year)
+				: [1900, 2000, 2100]
+						.map((century) => century + Number(year))
+						.reduce((a, b) => (Math.abs(b - now) < Math.abs(a - now) ? b : a))
+		return fiscalYearStarting(start)
+	}
+
+	let match = text.match(/^q([1-4]) fy ?(\d{2}|\d{4})-\d{2}$/)
+	if (match) {
+		const quarter = Number(match[1]) - 1
+		return {
+			unit: 'fiscal quarter',
+			start: periodStartAfter('fiscal quarter', fiscalStart(match[2]), quarter),
+		}
+	}
+	match = text.match(/^fy ?(\d{2}|\d{4})-\d{2}$/)
+	if (match) return { unit: 'fiscal year', start: fiscalStart(match[1]) }
+
+	match = text.match(/^q([1-4]) (\d{4})$/)
+	if (match) {
+		const month = (Number(match[1]) - 1) * 3
+		return {
+			unit: 'quarter',
+			start: dayjs(`${match[2]}-01-01`).month(month).format(DATE_FORMAT),
+		}
+	}
+	if (/^\d{4}$/.test(text)) return { unit: 'year', start: `${text}-01-01` }
+
+	match = text.match(/^([a-z]+) (\d{4})$/)
+	if (match) {
+		const name = match[1]
+		const month = Array.from({ length: 12 }, (_, i) => dayjs().month(i)).findIndex(
+			(d) =>
+				d.format('MMM').toLowerCase() === name || d.format('MMMM').toLowerCase() === name,
+		)
+		if (month >= 0)
+			return {
+				unit: 'month',
+				start: dayjs(`${match[2]}-01-01`).month(month).format(DATE_FORMAT),
+			}
+	}
+	return undefined
+}
 
 /** The calendar an operator's value stage opens under the list. */
 export function calendarOf(op: OperatorDef): 'range' | 'day' | undefined {
@@ -435,11 +650,17 @@ export function calendarOf(op: OperatorDef): 'range' | 'day' | undefined {
  * "current") are answered here, and everything past them is the grammar's own
  * parse. "last 0 days" spans nothing, and `buildSpan` floors the count at one.
  */
-export function spanFromText(text: string): string | undefined {
-	const preset = datePresets().find((p) => p.label.toLowerCase() === text.trim().toLowerCase())
+export function spanFromText(text: string, withTime?: boolean): string | undefined {
+	const preset = presetsFor(withTime).find(
+		(p) => p.label.toLowerCase() === text.trim().toLowerCase(),
+	)
 	if (preset) return preset.span
 
 	const words = text.trim().toLowerCase().split(/\s+/)
+	if (withTime && words.length === 3 && timeUnitOf(words[2])) {
+		const time = parseTimeSpan(words.join(' '))
+		return time && buildTimeSpan(time)
+	}
 	if (words[0] === 'today') return 'current day'
 	if (words[0] === 'yesterday') return 'last 1 day'
 
@@ -455,6 +676,7 @@ export function spanFromText(text: string): string | undefined {
  * `5 – 11 Sep 2026`, `5 Sep – 11 Sep 2026`, `21 Mar 2023 – 11 Sep 2026`.
  */
 export function formatDate(from: string, to?: string): string {
+	if (hasTime(from) || hasTime(to)) return formatDateTime(from, to)
 	const start = dayjs(from)
 	if (!start.isValid()) return from ?? ''
 	if (!to || to === from) return start.format('D MMM YYYY')
@@ -465,6 +687,97 @@ export function formatDate(from: string, to?: string): string {
 		return `${start.format('D MMM YYYY')} – ${end.format('D MMM YYYY')}`
 	if (start.month() === end.month()) return `${start.format('D')} – ${end.format('D MMM YYYY')}`
 	return `${start.format('D MMM')} – ${end.format('D MMM YYYY')}`
+}
+
+function hasTime(value?: string): boolean {
+	return typeof value === 'string' && /\d \d{1,2}:\d{2}/.test(value)
+}
+
+/** `12 Nov 2026 14:00`, and a range that drops its day where both ends share one: `12 Nov 2026 14:00 – 16:30`. */
+function formatDateTime(from: string, to?: string): string {
+	const start = dayjs(from)
+	if (!start.isValid()) return from ?? ''
+	const first = start.format('D MMM YYYY HH:mm')
+	if (!to) return first
+	const end = dayjs(to)
+	if (!end.isValid()) return `${first} – ${to}`
+	return end.isSame(start, 'day')
+		? `${first} – ${end.format('HH:mm')}`
+		: `${first} – ${end.format('D MMM YYYY HH:mm')}`
+}
+
+/**
+ * A day and a time of day on each end, as a Datetime filter's input reads them:
+ * `2026-11-12 14:00 to 2026-11-12 16:30`. A missing time is the day's first
+ * minute at the start and its last at the end, so a range of days typed alone
+ * keeps them whole.
+ */
+export type TimedRange = {
+	from: string
+	fromTime: string
+	to: string
+	toTime: string
+	/** a time the reader wrote that names no time of day, such as 25:00 */
+	badTime?: string
+}
+
+const TIMED =
+	/^(\S+)(?:\s+(\d{1,2}:\d{2})(?::\d{2})?)?(?:\s+to(?:\s+(\S+)(?:\s+(\d{1,2}:\d{2})(?::\d{2})?)?)?)?$/
+
+function clock(text?: string): string | undefined {
+	const match = text?.match(/^(\d{1,2}):(\d{2})$/)
+	if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) return undefined
+	return `${match[1].padStart(2, '0')}:${match[2]}`
+}
+
+export function timedRangeOf(text: string): TimedRange {
+	const match = text.trim().match(TIMED)
+	const from = match && isDay(match[1]) ? match[1] : ''
+	const to = from && match![3] && isDay(match![3]) ? match![3] : ''
+	const badTime = [match?.[2], match?.[4]].find((time) => time && !clock(time))
+	return {
+		from,
+		fromTime: clock(match?.[2]) || '00:00',
+		to,
+		toTime: clock(match?.[4]) || '23:59',
+		...(badTime ? { badTime } : {}),
+	}
+}
+
+/**
+ * Why typed text keeps no rule, where the reader has written something whole.
+ * A range still waiting for its end is not a problem yet.
+ */
+export function timedRangeProblem(text: string, mode: 'range' | 'day'): string | undefined {
+	if (!text.trim() || /\sto\s*$/.test(text)) return undefined
+	const range = timedRangeOf(text)
+	if (range.badTime) return __('{0} is not a time of day', range.badTime)
+	if (!range.from || (mode === 'range' && !range.to))
+		return mode === 'range'
+			? __('Write a range as {0}', '2026-11-12 14:00 to 2026-11-12 16:30')
+			: __('Write a time as {0}', '2026-11-12 14:00')
+	if (mode === 'range' && !timedRangeValue(range)) return __('The range ends before it starts')
+	return undefined
+}
+
+/** What the input reads for a range; a day mode writes the start alone. */
+export function timedRangeText(range: TimedRange, mode: 'range' | 'day'): string {
+	if (!range.from) return ''
+	const start = `${range.from} ${range.fromTime}`
+	if (mode === 'day') return start
+	return range.to ? `${start} to ${range.to} ${range.toTime}` : `${start} to `
+}
+
+/**
+ * The values a whole range is stored as, to the minute: the server reads such a
+ * value as the whole minute (`parse_bare_minute`), so a range to 16:30 holds a
+ * row stamped 16:30:30. One that ends before it starts is none.
+ */
+export function timedRangeValue(range: TimedRange): [string, string] | undefined {
+	if (!range.from || !range.to || range.badTime) return undefined
+	const start = `${range.from} ${range.fromTime}`
+	const end = `${range.to} ${range.toTime}`
+	return start <= end ? [start, end] : undefined
 }
 
 export type ParsedDate = { operator: FilterOperator; value: FilterValue }
@@ -508,7 +821,14 @@ export function parseDatePhrase(raw: string): ParsedDate | null {
 	if (match) {
 		const unit = unitOf(match[2])
 		if (!unit) return null
-		const anchor = shiftPeriods(dayjs(), unit, -Number(match[1])).format(DATE_FORMAT)
+		const anchor = shiftDate(dayjs().format(DATE_FORMAT), unit, -Number(match[1]))
+		if (unit === 'week') {
+			const start = startOfConfiguredWeek(anchor)
+			return {
+				operator: 'between',
+				value: [start.format(DATE_FORMAT), start.add(6, 'day').format(DATE_FORMAT)],
+			}
+		}
 		return { operator: 'within', value: { span: `current ${unit}`, anchor } }
 	}
 
@@ -592,6 +912,8 @@ function valueSummary(filter: Filter): string {
 			if (!timespan) return ''
 			if (timespan.anchor && timespan.span === 'current day')
 				return formatDate(timespan.anchor)
+			const period = periodOf(timespan)
+			if (period) return periodLabel(period.unit, period.start)
 			return spanLabel(timespan.span)
 		}
 		if (operator === 'between') {
@@ -619,6 +941,8 @@ export type Path = {
 	text: string
 	/** a `within` rule that is not a preset reopens on the relative stages */
 	relative?: RelativeForm
+	/** a `within` rule that names one whole period reopens on its period list */
+	period?: Period
 }
 
 export function pathOf(filter: Filter): Path {
@@ -660,14 +984,19 @@ export function pathOf(filter: Filter): Path {
 	}
 
 	if (operator === 'within') {
-		const span = timespanOf(value)?.span || ''
+		const timespan = timespanOf(value)
+		const period = timespan && periodOf(timespan)
+		if (period) return { ...base, op: operatorOf('date', 'within') || base.op, period }
+		const span = timespan?.span || ''
 		const parsed = isPreset(span) ? undefined : parseSpan(span)
+		const time = isPreset(span) ? undefined : parseTimeSpan(span)
 		// The relative row shows a direction, so a `to date` span is not one of
 		// its forms: the overview prints it through `spanLabel` instead.
-		const relative: RelativeForm | undefined =
-			parsed && parsed.shape !== 'to date'
-				? { ...parsed, direction: parsed.shape }
-				: undefined
+		const relative: RelativeForm | undefined = time
+			? { direction: time.shape, count: time.count, unit: time.unit, includeCurrent: false }
+			: parsed && parsed.shape !== 'to date'
+			  ? { ...parsed, direction: parsed.shape }
+			  : undefined
 		return {
 			...base,
 			op: operatorOf('date', 'within') || base.op,
@@ -680,7 +1009,8 @@ export function pathOf(filter: Filter): Path {
 		return {
 			...base,
 			op: operatorOf('date', 'between') || base.op,
-			text: from && to ? `${from} to ${to}` : '',
+			// a stored end keeps its whole minute, which the input does not print
+			text: from && to ? `${from} to ${to}`.replace(/(\d{2}:\d{2}):\d{2}/g, '$1') : '',
 		}
 	}
 	const op = operatorOf('date', operator) || base.op
@@ -693,6 +1023,15 @@ export function selectedRowKey(filter: Filter, stage: Stage): string | undefined
 	if (stage === 'operator') return path.op.operator
 	if (filter.operator !== 'within') return undefined
 	if (stage === 'unit') return path.relative && `span:${spanOf(path.relative)}`
+
+	if (stage === 'quarter') return path.period && periodKey(path.period)
+	if (stage === 'period') {
+		// a quarter's row on the year list is the year it falls in
+		const list = path.period && YEAR_OF[path.period.unit]
+		return list
+			? periodKey({ unit: list, start: periodStart(list, path.period!.start) })
+			: path.period && periodKey(path.period)
+	}
 
 	// an anchored span is a shifted period, not the preset its span names
 	const timespan = timespanOf(filter.value)
