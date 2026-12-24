@@ -87,7 +87,7 @@ from insights.resources import single_flight
 from insights.utils import create_execution_log, log_failed_execution
 from insights.utils import deep_convert_dict_to_dict as _dict
 
-from .ibis.functions import _apply_granularity
+from .ibis.functions import _apply_granularity, _one_per_row
 from .ibis.utils import (
     assert_expression_has_no_io,
     called_names,
@@ -1666,9 +1666,7 @@ class IbisQueryBuilder:
 
     def translate_measure(self, measure):
         if measure.column_name == "count" and measure.aggregation == "count":
-            first_column = self.query.columns[0]
-            first_column = self.query[first_column]
-            return first_column.count().name(measure.measure_name)
+            return _one_per_row(self.query).count().name(measure.measure_name)
 
         if "expression" in measure:
             column = self.evaluate_expression(measure.expression.expression, name=measure.measure_name)
