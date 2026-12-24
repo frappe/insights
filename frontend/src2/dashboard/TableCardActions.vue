@@ -88,28 +88,25 @@ const filterTooltip = computed(() =>
 			:values-provider="props.valuesProvider"
 			:range-provider="props.rangeProvider"
 		>
-			<!-- The picker's own button has a label, which beside a card
-				     title reads as a second title. Here it is one of the card's
-				     icons, and the dot is what says the rows are narrowed.
-				     The click is wired here rather than left to the popover: the
-				     tooltip around the button drops the props the trigger would
-				     otherwise hand it. -->
-			<template #trigger="{ toggle }">
-				<Tooltip :text="filterTooltip">
-					<Button
-						:variant="filters.length || pickerOpen ? 'subtle' : 'ghost'"
-						:class="revealClass"
-						:label="filters.length ? String(filters.length) : undefined"
-						@click="toggle()"
-					>
-						<template v-if="filters.length" #prefix>
-							<ListFilter class="h-3.5 w-3.5 text-ink-gray-6" stroke-width="1.5" />
-						</template>
-						<template v-else #icon>
-							<ListFilter class="h-3.5 w-3.5 text-ink-gray-6" stroke-width="1.5" />
-						</template>
-					</Button>
-				</Tooltip>
+			<!-- An icon like the card's others: a label beside the card's title
+			     reads as a second title. The tooltip is the button's own: a
+			     Tooltip around it replaces the button's element on hover, and
+			     the popover, still anchored to the old one, opens at the
+			     page's corner. -->
+			<template #trigger>
+				<Button
+					:variant="filters.length || pickerOpen ? 'subtle' : 'ghost'"
+					:class="revealClass"
+					:label="filters.length ? String(filters.length) : undefined"
+					:tooltip="filterTooltip"
+				>
+					<template v-if="filters.length" #prefix>
+						<ListFilter class="h-3.5 w-3.5 text-ink-gray-6" stroke-width="1.5" />
+					</template>
+					<template v-else #icon>
+						<ListFilter class="h-3.5 w-3.5 text-ink-gray-6" stroke-width="1.5" />
+					</template>
+				</Button>
 			</template>
 		</FilterPicker>
 	</div>

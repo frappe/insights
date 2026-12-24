@@ -33,6 +33,29 @@ const deliveredScale = (page: Page): Locator =>
 // locator: reka's popper wrapper has no role of its own.
 const popover = (page: Page): Locator => page.locator('[data-reka-popper-content-wrapper]')
 
+/** A Table chart with one row per order status and its order count. */
+const tableByStatusConfig = {
+	rows: [{ dimension_name: 'order_status', column_name: 'order_status', data_type: 'String' }],
+	columns: [],
+	values: [
+		{
+			measure_name: 'count_of_rows',
+			column_name: 'count',
+			data_type: 'Integer',
+			aggregation: 'count',
+		},
+	],
+}
+
+/** The pixels between the nearest edges of two elements, 0 when they touch. */
+async function gapBetween(one: Locator, other: Locator): Promise<number> {
+	const a = (await one.boundingBox())!
+	const b = (await other.boundingBox())!
+	const x = Math.max(a.x - (b.x + b.width), b.x - (a.x + a.width), 0)
+	const y = Math.max(a.y - (b.y + b.height), b.y - (a.y + a.height), 0)
+	return Math.hypot(x, y)
+}
+
 test.describe('dashboard', () => {
 	// @feature dashboard.loads
 	test('a dashboard loads with all charts rendered', async ({
@@ -590,5 +613,40 @@ test.describe('dashboard', () => {
 		await expect(page).toHaveURL(
 			new RegExp(`/workbook/${workbook.name}/dashboard/${dashboard.name}$`),
 		)
+	})
+
+	// @feature dashboard.card-filter
+	test("a reader opens a table card's filter beside its icon", async ({
+		page,
+		adminApi,
+		demoDataSource,
+		workbookWithQuery,
+	}) => {
+		const { workbook, query } = workbookWithQuery
+		const chart = await createChart(adminApi, {
+			workbook: workbook.name,
+			query: query.name,
+			chartType: 'Table',
+			config: tableByStatusConfig,
+		})
+		const dashboard = await createDashboard(adminApi, {
+			workbook: workbook.name,
+			charts: [chart.name],
+		})
+		await page.goto(`${INSIGHTS_PATH}/dashboards/${dashboard.name}`)
+
+		const card = items(page).filter({ hasText: chart.title })
+		await expect(card.getByRole('cell', { name: 'delivered' })).toBeVisible({ timeout: 30_000 })
+
+		// The tooltip on screen proves the hover was taken before the click. A
+		// picker that lost its icon to that hover opens at the page's corner.
+		const icon = card.getByRole('button', { name: 'Filter', exact: true })
+		await icon.hover()
+		await expect(popover(page).filter({ hasText: 'Filter' })).toBeVisible()
+		await icon.click()
+
+		const picker = popover(page).filter({ hasText: 'order_status' })
+		await expect(picker).toBeVisible()
+		await expect.poll(() => gapBetween(icon, picker)).toBeLessThan(50)
 	})
 })
