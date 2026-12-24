@@ -288,6 +288,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | dashboard.image | A user, or an agent on their behalf, gets an image of a whole dashboard as they see it: their own rows, under the filter values they send. Frappe without a whole-page capture refuses. |
 | dashboard.save-without-preview | A dashboard saves while the job queue is too full to take its preview job. |
 | dashboard.preview-same-rows | A dashboard shows its preview only while every reader sees the same rows: nobody but its owner may open it, or each chart on it runs as its owner or reads no site table, no table with a Table Restriction and no script. Such a chart's preview shows only to a reader who may read its tables. Elsewhere it shows a placeholder. |
+| dashboard.actions-menu | The menu of a dashboard's other actions shows only an icon and has a name for screen readers. |
 | dashboard.open-workbook | A reader with access opens the dashboard's workbook. |
 | dashboard.route | A dashboard gets a unique route from its title. A route a user sets stays after a rename, and a cleared route is made again. |
 | dashboard.shipped-read-only | A dashboard an app ships is read-only outside developer mode, even to its owner. |
