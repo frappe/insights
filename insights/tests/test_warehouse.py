@@ -64,6 +64,7 @@ from insights.tests.factories import (
     UUID_DOCTYPE,
     as_user,
     create_test_query,
+    create_test_user,
     create_test_workbook,
     create_uuid_doctype,
     delete_uuid_doctype,
@@ -147,6 +148,71 @@ class TestWarehouse(InsightsIntegrationTestCase):
         rows = db.table(table_name).order_by("id").execute()
         rows["modified"] = rows["modified"].dt.strftime("%Y-%m-%d %H:%M:%S")
         return rows.to_dict("records")
+
+    # @feature data-store.import-table
+    def test_only_unfinished_import_table_is_in_progress(self):
+        user = create_test_user("warehouse_import@example.com", role="Insights Admin")
+        table = WarehouseTable("import_progress_source", "import_progress_table")
+        importer = WarehouseTableImporter(table)
+        log = frappe.new_doc("Insights Table Import Log")
+        log.data_source = table.data_source
+        log.table_name = table.table_name
+        log.status = "In Progress"
+        log.started_at = datetime(2026, 1, 1, 12, 0)
+
+        with self.as_user(user.name):
+            self.assertFalse(importer.import_in_progress())
+            log.db_insert()
+            # a later commit keeps the row, and the schedule tests count it as a running import
+            self.addCleanup(frappe.db.delete, log.doctype, {"name": log.name})
+            cases = (
+                (table.data_source, table.table_name, "In Progress", None, True),
+                (table.data_source, table.table_name, "In Progress", datetime(2026, 1, 1, 12, 1), False),
+                (table.data_source, table.table_name, "Completed", None, False),
+                (table.data_source, table.table_name, "Failed", None, False),
+                ("other_import_source", table.table_name, "In Progress", None, False),
+                (table.data_source, "other_import_table", "In Progress", None, False),
+            )
+            for data_source, table_name, status, ended_at, in_progress in cases:
+                with self.subTest(
+                    data_source=data_source, table_name=table_name, status=status, ended_at=ended_at
+                ):
+                    log.update(
+                        {
+                            "data_source": data_source,
+                            "table_name": table_name,
+                            "status": status,
+                            "ended_at": ended_at,
+                        }
+                    )
+                    log.db_update()
+                    self.assertEqual(importer.import_in_progress(), log.name if in_progress else None)
+
+    # @feature data-store.import-table
+    def test_a_table_saves_with_its_columns_parsed_as_postgresql_returns_them(self):
+        columns = [{"name": "id", "type": "Integer"}]
+        table = frappe.get_doc(
+            {
+                "doctype": "Insights Table v3",
+                "data_source": "Site DB",
+                "table": "parsed_columns_table",
+                "label": "parsed_columns_table",
+            }
+        ).insert(ignore_permissions=True)
+        self.addCleanup(frappe.db.delete, table.doctype, {"name": table.name})
+
+        table.columns = columns
+        table.save(ignore_permissions=True)
+
+        stored = frappe.db.get_value(table.doctype, table.name, "columns")
+        self.assertEqual(frappe.parse_json(stored), columns)
+
+    # @feature data-store.import-table
+    def test_a_table_is_read_by_someone_who_may_not_see_its_columns(self):
+        table = frappe.new_doc("Insights Table v3")
+        # what Frappe does to a field above its reader's permission level
+        del table.columns
+        self.assertIsNone(table.as_dict().get("columns"))
 
     # @feature data-store.import-table
     def test_writer_replace_mode(self):

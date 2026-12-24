@@ -135,7 +135,8 @@ def count_running_imports(tables: list, now: datetime) -> int:
         "Insights Table Import Log",
         {
             "status": "In Progress",
-            "ended_at": ("is", "not set"),
+            # IS NULL: Frappe 15 also compares "is not set" with '', which PostgreSQL rejects
+            "ended_at": None,
             "started_at": ("between", [add_to_date(now, seconds=-IMPORT_TIMEOUT), now]),
         },
     )
