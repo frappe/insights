@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
@@ -92,6 +93,22 @@ def table_config():
         ],
         "order_by": [],
     }
+
+
+@contextmanager
+def as_http_request():
+    """`execute_cmd` validates the HTTP method, so fake a request. One left behind
+    would make the rate limiter count the calls of every later test."""
+    request_was = getattr(frappe.local, "request", None)
+    set_request(method="POST")
+    try:
+        yield
+    finally:
+        if request_was is None:
+            # not None: Frappe asks whether there is a request at all
+            del frappe.local.request
+        else:
+            frappe.local.request = request_was
 
 
 class TestViewAPI(InsightsIntegrationTestCase):
@@ -1131,9 +1148,8 @@ class TestViewAPI(InsightsIntegrationTestCase):
         Older Frappe has no such refusal, and there the role check gives its own."""
         _, _, listed = self.make_content(visibility="Everyone", title="View API Listed Dashboard")
         refusal = getattr(frappe, "WebsiteUserNotAllowedError", frappe.PermissionError)
-        set_request(method="POST")
 
-        with as_user(PORTAL_USER):
+        with as_http_request(), as_user(PORTAL_USER):
             self.assertEqual(execute_cmd("insights.api.get_user_info")["user_id"], PORTAL_USER)
             names = [dashboard.name for dashboard in execute_cmd("insights.api.view.get_dashboards")]
             self.assertIn(listed.name, names)
