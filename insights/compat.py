@@ -1,6 +1,8 @@
 # Frappe v16 has these and Frappe v15 does not. Insights v3 runs on both, and CI
 # tests only v16, so code that needs one imports it from here. The same goes for
 # what Frappe v17 adds and v16 does not.
+import inspect
+
 import frappe
 from frappe.utils import cint
 
@@ -30,4 +32,9 @@ except ImportError:
         return frappe.db
 
 
-__all__ = ["ServiceUnavailableError", "connection_for", "get_currency_precision"]
+# Frappe before v15.131.0 / v16.66.0 has no rate_limit argument
+NOT_RATE_LIMITED = (
+    {"rate_limit": None} if "rate_limit" in inspect.signature(frappe.whitelist).parameters else {}
+)
+
+__all__ = ["NOT_RATE_LIMITED", "ServiceUnavailableError", "connection_for", "get_currency_precision"]

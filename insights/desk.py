@@ -119,10 +119,15 @@ def show_in_desk(chart) -> dict:
         frappe.throw(frappe._("You cannot show this chart in desk"), frappe.PermissionError)
     doctype = desk_doctype(chart)
     fieldname = DESK_ISLANDS[doctype]["fieldname"]
-    name = next(iter(frappe.get_list(doctype, filters={fieldname: chart.name}, pluck="name", limit=1)), None)
+    # not `get_list`: frappe's Number Card list is invalid SQL for a user who may read no Report
+    claiming = frappe.get_all(doctype, filters={fieldname: chart.name}, pluck="name")
+    name = next((name for name in claiming if frappe.has_permission(doctype, doc=name)), None)
     if not name:
         label_field = DESK_ISLANDS[doctype]["label_field"]
         doc = frappe.get_doc({"doctype": doctype, fieldname: chart.name, label_field: desk_label(chart)})
+        # frappe checks create permission before `before_validate`, and refuses a
+        # document with no definition to all but a System Manager
+        fill_desk_definition(doc)
         name = doc.insert().name
     return {"doctype": doctype, "name": name, "url": get_url_to_form(doctype, name)}
 
