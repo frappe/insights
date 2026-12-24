@@ -37,4 +37,17 @@ NOT_RATE_LIMITED = (
     {"rate_limit": None} if "rate_limit" in inspect.signature(frappe.whitelist).parameters else {}
 )
 
-__all__ = ["NOT_RATE_LIMITED", "ServiceUnavailableError", "connection_for", "get_currency_precision"]
+# before Frappe v17, every signed-in user may call any whitelisted method
+ALLOW_WEBSITE_USER = (
+    {"allow_website_user": True}
+    if "allow_website_user" in inspect.signature(frappe.whitelist).parameters
+    else {}
+)
+
+__all__ = [
+    "ALLOW_WEBSITE_USER",
+    "NOT_RATE_LIMITED",
+    "ServiceUnavailableError",
+    "connection_for",
+    "get_currency_precision",
+]

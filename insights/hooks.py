@@ -301,3 +301,7 @@ standard_queries = {
 # Expose method source code through the API discovery endpoints. Safe for open
 # source apps and helps API clients understand what a method does.
 expose_discovery_source = True
+
+# From Frappe v17, refuse Website Users every method here that sets neither
+# `allow_website_user` nor `allow_guest`. Older Frappe ignores it.
+enforce_website_user_check = True

@@ -9,7 +9,7 @@ from frappe.handler import is_valid_http_method, is_whitelisted
 from frappe.monitor import add_data_to_monitor
 
 import insights
-from insights.compat import NOT_RATE_LIMITED, get_currency_precision
+from insights.compat import ALLOW_WEBSITE_USER, NOT_RATE_LIMITED, get_currency_precision
 from insights.decorators import insights_whitelist
 from insights.desk import can_show_charts_in_desk
 from insights.insights.doctype.insights_data_source_v3.ibis_utils import (
@@ -114,7 +114,7 @@ def get_currency_info():
     return {"currency": currency or None, "currency_symbols": get_currencies([currency])}
 
 
-@frappe.whitelist()
+@frappe.whitelist(**ALLOW_WEBSITE_USER)
 def get_user_info():
     roles = frappe.get_roles()
     is_user = "Insights User" in roles
