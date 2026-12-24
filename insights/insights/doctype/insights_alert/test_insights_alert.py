@@ -2,7 +2,7 @@
 # See license.txt
 
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import frappe
 import requests
@@ -981,7 +981,7 @@ class TestSchedule(AlertOverSeededTodos):
 
 
 class TestTelegram(AlertOverSeededTodos):
-    """Telegram is an external service, so the bot is where the test stops."""
+    """Telegram is an external service, so its API is where the test stops."""
 
     def set_token(self, token):
         settings = frappe.get_single("Insights Settings")
@@ -995,6 +995,27 @@ class TestTelegram(AlertOverSeededTodos):
         settings.telegram_api_token = was
         settings.save(ignore_permissions=True)
 
+    def sent_messages(self, alert):
+        """Send `alert`, with Telegram answering, and return each `sendMessage` call as its URL and fields."""
+        answers = {
+            "getMe": {"id": 1, "is_bot": True, "first_name": "Alerts"},
+            "sendMessage": {"message_id": 1, "date": 0, "chat": {"id": -100123, "type": "group"}},
+        }
+
+        async def answer(url, **kwargs):
+            result = answers[url.rsplit("/", 1)[1]]
+            return 200, frappe.as_json({"ok": True, "result": result}).encode()
+
+        with patch("telegram.request.HTTPXRequest.do_request", AsyncMock(side_effect=answer)) as api:
+            alert.send_alert(force=True)
+
+        calls = [call.kwargs for call in api.await_args_list]
+        return [
+            (call["url"], call["request_data"].parameters)
+            for call in calls
+            if call["url"].endswith("/sendMessage")
+        ]
+
     # @feature alerts.telegram
     def test_a_telegram_alert_sends_the_rendered_message_to_its_chat(self):
         self.set_token("bot-token")
@@ -1005,11 +1026,15 @@ class TestTelegram(AlertOverSeededTodos):
             message="{{ count }} open todos",
         )
 
-        with patch("telegram.Bot") as bot:
-            alert.send_alert(force=True)
-
-        bot.assert_called_once_with(token="bot-token")
-        bot.return_value.send_message.assert_called_once_with(chat_id="-100123", text="3 open todos")
+        self.assertEqual(
+            self.sent_messages(alert),
+            [
+                (
+                    "https://api.telegram.org/botbot-token/sendMessage",
+                    {"chat_id": "-100123", "text": "3 open todos"},
+                )
+            ],
+        )
 
     # @feature alerts.thread
     def test_a_telegram_alert_sends_one_message_without_the_thread_markers(self):
@@ -1021,12 +1046,8 @@ class TestTelegram(AlertOverSeededTodos):
             message=THREADED_MESSAGE,
         )
 
-        with patch("telegram.Bot") as bot:
-            alert.send_alert(force=True)
-
-        bot.return_value.send_message.assert_called_once_with(
-            chat_id="-100123", text="3 open todos\n\nFirst reply\n\nSecond reply"
-        )
+        messages = [fields["text"] for _url, fields in self.sent_messages(alert)]
+        self.assertEqual(messages, ["3 open todos\n\nFirst reply\n\nSecond reply"])
 
 
 THREADED_MESSAGE = "{{ count }} open todos\n<!-- thread -->\nFirst reply\n\n<!-- thread -->\nSecond reply\n"
