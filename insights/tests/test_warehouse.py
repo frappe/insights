@@ -163,6 +163,8 @@ class TestWarehouse(InsightsIntegrationTestCase):
         with self.as_user(user.name):
             self.assertFalse(importer.import_in_progress())
             log.db_insert()
+            # a later commit keeps the row, and the schedule tests count it as a running import
+            self.addCleanup(frappe.db.delete, log.doctype, {"name": log.name})
             cases = (
                 (table.data_source, table.table_name, "In Progress", None, True),
                 (table.data_source, table.table_name, "In Progress", datetime(2026, 1, 1, 12, 1), False),
