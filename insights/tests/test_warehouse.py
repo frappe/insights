@@ -208,6 +208,13 @@ class TestWarehouse(InsightsIntegrationTestCase):
         self.assertEqual(frappe.parse_json(stored), columns)
 
     # @feature data-store.import-table
+    def test_a_table_is_read_by_someone_who_may_not_see_its_columns(self):
+        table = frappe.new_doc("Insights Table v3")
+        # what Frappe does to a field above its reader's permission level
+        del table.columns
+        self.assertIsNone(table.as_dict().get("columns"))
+
+    # @feature data-store.import-table
     def test_writer_replace_mode(self):
         with self.patched_warehouse() as db:
             # First write — creates the table

@@ -53,9 +53,11 @@ class InsightsTablev3(Document):
         self.name = get_table_name(self.data_source, self.table)
 
     def get_valid_dict(self, *args, **kwargs):
-        # PostgreSQL returns a `json` column parsed, and a save refuses a list
-        if isinstance(self.columns, list):
-            self.columns = frappe.as_json(self.columns)
+        # PostgreSQL returns a `json` column parsed, and a save refuses a list.
+        # `get`: Frappe removes the attribute for a reader who lacks its permission level
+        columns = self.get("columns")
+        if isinstance(columns, list):
+            self.columns = frappe.as_json(columns)
         return super().get_valid_dict(*args, **kwargs)
 
     def validate(self):
