@@ -24,6 +24,7 @@ import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
 
+from insights.compat import ALLOW_WEBSITE_USER
 from insights.insights.doctype.insights_chart_v3.chart_drill import (
     asks_for_rows,
     drill_data,
@@ -147,7 +148,7 @@ def get_dashboard(dashboard: str, surface: str | None = None):
     }
 
 
-@frappe.whitelist(methods=["POST"])
+@frappe.whitelist(methods=["POST"], **ALLOW_WEBSITE_USER)
 def get_dashboards() -> list[dict]:
     """The dashboards this user may open, by title, as the Dashboards list
     draws its cards: what the app lists for a reader with no Insights role.
@@ -189,7 +190,7 @@ def get_dashboards() -> list[dict]:
     return dashboards
 
 
-@frappe.whitelist(methods=["GET"])
+@frappe.whitelist(methods=["GET"], **ALLOW_WEBSITE_USER)
 def get_dashboard_preview(dashboard: str):
     """A dashboard's preview image, while every reader sees the same rows on it.
 
@@ -213,7 +214,7 @@ def get_dashboard_preview(dashboard: str):
 
 # POST, as every new endpoint: its CSRF token keeps another site from making a
 # signed-in reader's browser start a render here
-@frappe.whitelist(methods=["POST"])
+@frappe.whitelist(methods=["POST"], **ALLOW_WEBSITE_USER)
 @rate_limit(limit=10, seconds=60, **PER_USER)
 def get_dashboard_image(dashboard: str, filters: dict | str | None = None, width: int = 1280):
     """The whole dashboard as the caller sees it, as a JPEG download.

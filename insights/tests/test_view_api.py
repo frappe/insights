@@ -2,6 +2,8 @@ import json
 from unittest.mock import patch
 
 import frappe
+from frappe.handler import execute_cmd
+from frappe.utils import set_request
 
 from insights.api.view import (
     download_chart_rows,
@@ -22,6 +24,8 @@ from insights.tests.factories import DT, as_user, create_user, delete_users, del
 OWNER = "view_api_owner@test.com"
 # has no Insights role and reads content through its visibility level
 DESK_USER = "view_api_desk_user@test.com"
+# has no role at all, so Frappe makes them a Website User
+PORTAL_USER = "view_api_portal_user@test.com"
 # has an Insights role, but no access to the owner's content
 OUTSIDER = "view_api_outsider@test.com"
 # owns nothing. A shipped workbook belongs to whoever ran migrate, so a site's
@@ -102,6 +106,7 @@ class TestViewAPI(InsightsIntegrationTestCase):
         create_user(OWNER, first_name="View", last_name="Owner", roles="Insights User")
         create_user(OUTSIDER, first_name="View", last_name="Outsider", roles="Insights User")
         create_user(DESK_USER, first_name="View", last_name="Desk User")
+        create_user(PORTAL_USER, first_name="View", last_name="Portal User", user_type="Website User")
         create_user(ADMIN, first_name="View", last_name="Admin", roles=["Insights User", "System Manager"])
 
         # the two differ in priority, so a filter on it leaves one of them
@@ -128,7 +133,7 @@ class TestViewAPI(InsightsIntegrationTestCase):
             "ToDo", filters={"description": ["like", f"%{TODO_PREFIX}%"]}, pluck="name"
         ):
             frappe.delete_doc("ToDo", todo, force=True, ignore_permissions=True)
-        delete_users(OWNER, OUTSIDER, DESK_USER, ADMIN)
+        delete_users(OWNER, OUTSIDER, DESK_USER, PORTAL_USER, ADMIN)
 
     # fixtures
 
@@ -1119,6 +1124,24 @@ class TestViewAPI(InsightsIntegrationTestCase):
         self.assertEqual(dashboards[listed.name].title, listed.title)
         self.assertEqual(dashboards[listed.name].route, listed.route)
         self.assertNotIn(private.name, dashboards)
+
+    # @feature permissions.reader-app permissions.non-insights-user
+    def test_a_website_user_calls_the_readers_endpoints_and_no_other(self):
+        """Frappe v17 refuses a Website User each method that does not let them in.
+        Older Frappe has no such refusal, and there the role check gives its own."""
+        _, _, listed = self.make_content(visibility="Everyone", title="View API Listed Dashboard")
+        refusal = getattr(frappe, "WebsiteUserNotAllowedError", frappe.PermissionError)
+        set_request(method="POST")
+
+        with as_user(PORTAL_USER):
+            self.assertEqual(execute_cmd("insights.api.get_user_info")["user_id"], PORTAL_USER)
+            names = [dashboard.name for dashboard in execute_cmd("insights.api.view.get_dashboards")]
+            self.assertIn(listed.name, names)
+            for method in ("get_dashboard_preview", "get_dashboard_image"):
+                frappe.is_whitelisted(frappe.get_attr(f"insights.api.view.{method}"))
+
+            with self.assertRaises(refusal):
+                execute_cmd("insights.api.dashboards.get_dashboards")
 
     # @feature permissions.reader-app
     def test_a_reader_does_not_list_a_dashboard_on_which_no_chart_would_run(self):
