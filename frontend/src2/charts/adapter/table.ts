@@ -6,6 +6,7 @@ import { readNumberFormat } from '../number_format'
 import { recordUrl } from '../record_link'
 import type {
 	DataFormat,
+	Measure,
 	OrderByArgs,
 	QueryResultColumn,
 	QueryResultRow,
@@ -53,7 +54,13 @@ export type TableChartProps = {
 	/** Whether a cell may be pointed at for the rows behind it. */
 	drillable?: boolean
 	showColumnTotals?: boolean
+	/** The Total row the server ran. A column it does not name is added up. */
+	totals?: QueryResultRow
+	/** The columns whose numbers do not add up, blank in the Total row without `totals`. */
+	nonAdditiveColumns?: string[]
 	showRowTotals?: boolean
+	/** The row's numbers do not add up, so its total is left blank. */
+	blankRowTotals?: boolean
 	enableColorScale?: boolean
 	/** Print a missing number as nothing rather than as 0. */
 	blankEmptyCells?: boolean
@@ -96,8 +103,16 @@ export function adaptTableChart(input: ChartAdapterInput): ChartFiller | undefin
 	if (input.page) props.page = input.page
 	if (input.download) props.download = input.download
 
-	if (config.show_column_totals) props.showColumnTotals = true
-	if (config.show_row_totals) props.showRowTotals = true
+	if (config.show_column_totals) {
+		props.showColumnTotals = true
+		if (input.totals) props.totals = input.totals
+		const nonAdditive = nonAdditiveColumnsOf(config, result.columns)
+		if (nonAdditive.length) props.nonAdditiveColumns = nonAdditive
+	}
+	if (config.show_row_totals) {
+		props.showRowTotals = true
+		if (config.values?.some(doesNotAddAcross)) props.blankRowTotals = true
+	}
 	if (config.enable_color_scale) props.enableColorScale = true
 	if (config.blank_empty_cells) props.blankEmptyCells = true
 	if (config.conditional_formatting) props.formatGroup = config.conditional_formatting
@@ -179,6 +194,48 @@ export function sortBy(
 		return
 	}
 	config.order_by = [...(config.order_by || []), { column: column(column_name), direction }]
+}
+
+// `ADDITIVE_AGGREGATIONS` in `ibis_utils.py`: the only ones whose groups add up
+// to the whole. An expression names none, so it is never one of them.
+const ADDITIVE_AGGREGATIONS = ['sum', 'count']
+
+const aggregationOf = (measure?: Measure) =>
+	measure && 'aggregation' in measure ? measure.aggregation : undefined
+
+/**
+ * The columns a Total row may not add up. A pivot renders a Measure once per
+ * value, as `Average___Open`, or as `Open` when it is the only Measure.
+ */
+function nonAdditiveColumnsOf(config: StoredTableConfig, columns: QueryResultColumn[]): string[] {
+	const measures = (config.values || []).filter((measure) => measure?.measure_name)
+	const names = measures
+		.filter((measure) => !ADDITIVE_AGGREGATIONS.includes(aggregationOf(measure) || ''))
+		.map((measure) => measure.measure_name)
+	if (!names.length) return []
+
+	const pivoted = Boolean(config.columns?.some((dimension) => dimension?.column_name))
+	const rows = (config.rows || []).map((row) => row?.dimension_name || row?.column_name)
+	return columns
+		.map((column) => column.name)
+		.filter((name) => {
+			if (rows.includes(name)) return false
+			if (!pivoted) return names.includes(name)
+			return (
+				measures.length === 1 || names.some((measure) => name.startsWith(`${measure}___`))
+			)
+		})
+}
+
+/**
+ * Whether a row total may not include this Measure. An expression may be a sum
+ * the author wrote by hand, one column per quarter say, so it is still added
+ * unless it prints as a percent.
+ */
+function doesNotAddAcross(measure?: Measure): boolean {
+	const aggregation = aggregationOf(measure)
+	if (aggregation) return !ADDITIVE_AGGREGATIONS.includes(aggregation)
+	return measure?.format === 'percent'
 }
 
 /** A Measure that has a unit says so once, and every column of it prints it. */

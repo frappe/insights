@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { createSSRApp, h } from 'vue'
+import { createSSRApp, h, ref } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import TableChart from './TableChart.vue'
-import type { TableChartProps } from '../adapter/table'
+import { tableFindKey, type TableChartProps } from '../adapter/table'
 
 // A Table is rendered outside a chart surface too: a drill level whose answer holds
 // no numeric column falls back to a grid, and the dialog that renders it is
@@ -25,5 +25,35 @@ describe('a grid rendered outside a chart surface', () => {
 		// component and does not need them resolved
 		app.config.warnHandler = () => {}
 		expect(await renderToString(app)).toContain('north')
+	})
+})
+
+describe('a Total row the server ran', () => {
+	const averages: TableChartProps = {
+		columns: [
+			{ name: 'region', type: 'String' },
+			{ name: 'Average', type: 'Decimal' },
+		],
+		rows: [
+			{ region: 'north', Average: 90 },
+			{ region: 'south', Average: 20 },
+		],
+		sortOrder: {},
+		showColumnTotals: true,
+		totals: { Average: 37.5 },
+		nonAdditiveColumns: ['Average'],
+	}
+
+	// @feature charts.table-totals dashboard.card-find
+	it('stands under every row, and is left out under the few a find keeps', async () => {
+		const found = async (text: string) => {
+			const app = createSSRApp({ render: () => h(TableChart, averages) })
+			app.config.warnHandler = () => {}
+			app.provide(tableFindKey, ref(text))
+			return await renderToString(app)
+		}
+
+		expect(await found('')).toContain('37.5')
+		expect(await found('north')).not.toContain('37.5')
 	})
 })

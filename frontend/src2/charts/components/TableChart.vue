@@ -35,6 +35,9 @@ const hidden = computed(() =>
 	),
 )
 const matches = computed(() => findRows(props.rows, findText.value, hidden.value))
+// the server's totals are over every row, so they do not stand under the few a
+// find keeps
+const totals = computed(() => (findText.value.trim() ? undefined : props.totals))
 
 const pagination = usePagination({
 	pageSize: () => props.page?.size ?? 100,
@@ -96,7 +99,10 @@ function onDrilldown(column: QueryResultColumn, row: QueryResultRow) {
 				:on-sort-change="props.onSortChange"
 				:on-drilldown="props.drillable ? onDrilldown : undefined"
 				:show-column-totals="props.showColumnTotals"
+				:totals="totals"
+				:non-additive-columns="props.nonAdditiveColumns"
 				:show-row-totals="props.showRowTotals"
+				:blank-row-totals="props.blankRowTotals"
 				:enable-color-scale="props.enableColorScale"
 				:format-group="props.formatGroup"
 				:sticky-columns="props.stickyColumns"
