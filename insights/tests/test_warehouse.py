@@ -189,6 +189,25 @@ class TestWarehouse(InsightsIntegrationTestCase):
                     self.assertEqual(importer.import_in_progress(), log.name if in_progress else None)
 
     # @feature data-store.import-table
+    def test_a_table_saves_with_its_columns_parsed_as_postgresql_returns_them(self):
+        columns = [{"name": "id", "type": "Integer"}]
+        table = frappe.get_doc(
+            {
+                "doctype": "Insights Table v3",
+                "data_source": "Site DB",
+                "table": "parsed_columns_table",
+                "label": "parsed_columns_table",
+            }
+        ).insert(ignore_permissions=True)
+        self.addCleanup(frappe.db.delete, table.doctype, {"name": table.name})
+
+        table.columns = columns
+        table.save(ignore_permissions=True)
+
+        stored = frappe.db.get_value(table.doctype, table.name, "columns")
+        self.assertEqual(frappe.parse_json(stored), columns)
+
+    # @feature data-store.import-table
     def test_writer_replace_mode(self):
         with self.patched_warehouse() as db:
             # First write — creates the table
