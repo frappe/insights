@@ -16,6 +16,13 @@ from insights.insights.query_builders.sql_functions import (
 )
 
 
+def _one_per_row(query: ir.Table) -> ir.IntegerColumn:
+    # A constant, since the column can be null and SQL Server cannot count a bare `IS NULL`. Read from a
+    # column, since ibis refuses query.count() once the query is derived further, and on MySQL makes it
+    # a SUM with `where`: null when there are no rows, or the condition is null in every row.
+    return query[query.columns[0]].isnull().ifelse(1, 1)
+
+
 # aggregate functions
 def count(
     column: ir.Column = None,
@@ -26,7 +33,7 @@ def count(
     """
     def count(column=None, where=None)
 
-    Count the number of non-null values in a column.
+    Count the number of non-null values in a column, or the number of rows when no column is given.
 
     Examples:
     - count()
@@ -37,8 +44,7 @@ def count(
 
     if column is None:
         query = frappe.flags.current_ibis_query
-        column = query.columns[0]
-        column = query[column]
+        column = _one_per_row(query)
 
     if group_by is not None:
         return column.count(where=where).over(group_by=group_by, order_by=order_by)
