@@ -854,6 +854,94 @@ finally:
             data_warehouse.take_data_store_slot()
             self.assertEqual(data_warehouse.get_data_store_time_limit(), 40)
 
+    @contextmanager
+    def store_held_by_a_writer(self, hold_seconds):
+        """Another process holds the store, as an import does while it commits."""
+        with tempfile.TemporaryDirectory(prefix="insights_lock_test_") as tmpdir:
+            path = str(Path(tmpdir) / "warehouse.duckdb")
+            open_local_duckdb(path, read_only=False).disconnect()
+            writer = subprocess.Popen(
+                [sys.executable, "-c", HOLD_WRITE_LOCK, path, str(hold_seconds)],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                self.assertEqual(writer.stdout.readline().strip(), "held")
+                with patch.object(insights.warehouse, "get_db_path", return_value=path):
+                    yield
+            finally:
+                self.close_store()
+                writer.kill()
+                writer.communicate()
+
+    # @feature data-store.read-lock data-store.query-slots
+    def test_a_request_waits_for_a_writer_without_a_slot_then_reads_the_store(self):
+        sleep, held_while_waiting = time.sleep, []
+
+        def watched_sleep(seconds):
+            held_while_waiting.append((self.holders(), len(data_warehouse._process_slot._holders)))
+            sleep(seconds)
+
+        with (
+            self.store_held_by_a_writer(hold_seconds=1),
+            patch.object(data_warehouse, "READ_LOCK_WAIT", 30),
+            self.request(),
+        ):
+            with patch.object(time, "sleep", watched_sleep):
+                db = insights.warehouse.db
+            self.assertEqual(db.sql("select 42 as answer").execute()["answer"].tolist(), [42])
+            self.assertEqual(len(self.holders()), 1)
+
+        self.assertTrue(held_while_waiting, "the read did not wait for the writer")
+        self.assertEqual([held for held in held_while_waiting if held != ([], 0)], [])
+
+    # @feature data-store.read-lock data-store.query-slots
+    def test_a_request_that_a_writer_outlasts_is_answered_busy_and_holds_no_slot(self):
+        with (
+            self.store_held_by_a_writer(hold_seconds=30),
+            patch.object(data_warehouse, "READ_LOCK_WAIT", 0.5),
+            patch.object(frappe, "log_error") as log_error,
+            self.request(),
+        ):
+            start = time.monotonic()
+            with self.assertRaises(frappe.ServiceUnavailableError) as busy:
+                insights.warehouse.get_table("Site DB", "tabToDo").get_ibis_table()
+            waited = time.monotonic() - start
+            retry_after = frappe.local.response_headers.get("Retry-After")
+            held = (self.holders(), len(data_warehouse._process_slot._holders))
+            # a REST API source reads its tables from the same file
+            source = frappe.new_doc("Insights Data Source v3", type="REST API", schema="held_source")
+            with self.assertRaises(frappe.ServiceUnavailableError):
+                source._get_ibis_backend()
+
+        self.assertGreaterEqual(waited, 0.5)
+        self.assertEqual((busy.exception.http_status_code, retry_after), (503, "2"))
+        self.assertEqual(held, ([], 0))
+        log_error.assert_not_called()
+
+    # @feature data-store.read-lock
+    def test_a_background_job_waits_for_a_writer_longer_than_a_request_does(self):
+        with self.store_held_by_a_writer(hold_seconds=1), patch.object(data_warehouse, "READ_LOCK_WAIT", 0):
+            rows = insights.warehouse.db.sql("select 42 as answer").execute()
+
+        self.assertEqual(rows["answer"].tolist(), [42])
+
+    # @feature data-store.read-lock
+    def test_a_store_that_is_not_a_duckdb_file_fails_at_once_with_its_own_error(self):
+        with tempfile.NamedTemporaryFile(suffix=".duckdb") as file, self.request():
+            file.write(b"not a database" * 1000)
+            file.flush()
+            with (
+                patch.object(insights.warehouse, "get_db_path", return_value=file.name),
+                patch.object(data_warehouse, "READ_LOCK_WAIT", 30),
+            ):
+                start = time.monotonic()
+                with self.assertRaises(IOException) as failed:
+                    insights.warehouse.db
+
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIn("not a valid DuckDB database", str(failed.exception))
+
     # @feature data-store.query-slots
     def test_a_background_job_reads_the_store_without_a_slot(self):
         self.assertIsNone(getattr(frappe.local, "request", None))
@@ -1763,7 +1851,7 @@ class TestIncrementalImport(InsightsIntegrationTestCase):
 
     # @feature data-store.import-cursor
     def test_a_row_is_copied_once_when_another_writer_holds_the_store_after_the_commit(self):
-        with self.another_writer_after_each_commit():
+        with self.another_writer_after_each_commit(), patch.object(data_warehouse, "JOB_READ_LOCK_WAIT", 0):
             self.run_import(["a", "b"])
         self.run_import(["a", "b", "c"])
 

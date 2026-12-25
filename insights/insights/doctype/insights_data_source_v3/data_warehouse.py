@@ -16,7 +16,13 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from duckdb import CatalogException, DependencyException, OutOfMemoryException
+from duckdb import (
+    CatalogException,
+    ConnectionException,
+    DependencyException,
+    IOException,
+    OutOfMemoryException,
+)
 from frappe.query_builder.functions import Max, Min
 from frappe.utils import add_days, cint, get_datetime, get_files_path, now, now_datetime
 from frappe.utils.background_jobs import is_job_enqueued
@@ -37,6 +43,7 @@ from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import 
     local_duckdb_write_connection,
     local_duckdb_write_lock,
     open_local_duckdb,
+    refused_by_writer,
 )
 from insights.insights.doctype.insights_data_source_v3.connectors.mariadb import read_pyarrow_batches
 from insights.insights.doctype.insights_data_source_v3.web_tier import web_tier_settings
@@ -105,6 +112,13 @@ SLOT_WAIT = 3
 SLOT_RETRY_AFTER = 2
 # a data store query must end before the web tier kills its request
 WEB_TIMEOUT_SHARE = 0.75
+
+# A writer, such as an import that commits, holds the store alone, so a read waits
+# for it. A waiting request holds a web thread and its client retries a busy
+# answer, so it waits briefly. A background job has no client to retry for it.
+READ_LOCK_WAIT = 2
+JOB_READ_LOCK_WAIT = 60
+READ_LOCK_RETRY_INTERVAL = 0.25
 
 
 class ProcessSlot:
@@ -253,6 +267,29 @@ class Warehouse:
 
         return db
 
+    def get_read_connection(self, database: str | None = None) -> DuckDBBackend:
+        """Take a slot and open the store to read, waiting out a writer that holds it.
+
+        A request gives its slot back while it waits. When the wait is over it is
+        answered busy, and a background job gets DuckDB's own error.
+        """
+        in_request = getattr(frappe.local, "request", None) is not None
+        deadline = time.monotonic() + (READ_LOCK_WAIT if in_request else JOB_READ_LOCK_WAIT)
+
+        while True:
+            take_data_store_slot()
+            try:
+                return self.get_connection(database, read_only=True)
+            except (IOException, ConnectionException) as e:
+                if not refused_by_writer(e):
+                    raise
+                yield_data_store_slot()
+                if time.monotonic() >= deadline:
+                    if in_request:
+                        raise server_busy(SLOT_RETRY_AFTER) from e
+                    raise
+            time.sleep(READ_LOCK_RETRY_INTERVAL)
+
     def create_database(self, database: str):
         with self.get_write_connection() as db:
             with suppress(CatalogException):
@@ -261,9 +298,7 @@ class Warehouse:
     @property
     def db(self) -> DuckDBBackend:
         if WAREHOUSE_DB_NAME not in insights.db_connections:
-            take_data_store_slot()
-            ddb = self.get_connection(read_only=True)
-            insights.db_connections[WAREHOUSE_DB_NAME] = ddb
+            insights.db_connections[WAREHOUSE_DB_NAME] = self.get_read_connection()
 
         return insights.db_connections[WAREHOUSE_DB_NAME]
 
@@ -617,7 +652,7 @@ class WarehouseTable:
                     TableNotStored,
                 )
         except ServiceUnavailableError:
-            # every data store slot is taken: the client retries a 503
+            # every data store slot is taken, or a writer holds the store: the client retries a 503
             raise
         except Exception as e:
             frappe.log_error(e)
@@ -979,8 +1014,8 @@ class WarehouseTableImporter:
         A run that commits and then fails to save it would read its rows again and
         append them twice.
 
-        A read-only open fails at once while another import commits, so the read
-        waits on the write connection as the commit does.
+        A read-only open gives up sooner than another import's commit may take, so
+        the read waits on the write connection as the commit does.
         """
         with insights.warehouse.get_write_connection(timeout=IMPORT_WRITE_LOCK_TIMEOUT) as db:
             try:

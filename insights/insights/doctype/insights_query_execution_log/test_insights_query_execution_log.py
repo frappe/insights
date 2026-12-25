@@ -3,12 +3,14 @@
 
 import subprocess
 import sys
+from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, now_datetime
 
 import insights
+from insights.insights.doctype.insights_data_source_v3 import data_warehouse
 from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import connect_duckdb
 from insights.insights.doctype.insights_data_source_v3.data_warehouse import (
     UNUSED_TABLE_DAYS,
@@ -119,14 +121,24 @@ class TestExecutionLogOutcomes(InsightsIntegrationTestCase):
         )
         try:
             self.assertEqual(writer.stdout.readline().strip(), "held")
-            with self.assertRaises(Exception):
+            with patch.object(data_warehouse, "JOB_READ_LOCK_WAIT", 0), self.assertRaises(Exception):
                 query.execute()
+
+            # a request is answered busy, and its refusal is kept too
+            self.addCleanup(setattr, frappe.local, "request", None)
+            frappe.utils.set_request(method="POST", path="/api/method/run_doc_method")
+            with patch.object(data_warehouse, "READ_LOCK_WAIT", 0):
+                with self.assertRaises(frappe.ServiceUnavailableError):
+                    query.execute()
         finally:
             writer.communicate()
 
-        [log] = self.logs("status", "error_type", "error", "data_store")
-        self.assertEqual((log.status, log.error_type, log.data_store), ("Locked", "IOException", 1))
-        self.assertIn("Could not set lock", log.error)
+        logs = self.logs("status", "error_type", "error", "data_store")
+        self.assertEqual(
+            [(log.status, log.error_type, log.data_store) for log in logs], [("Locked", "IOException", 1)] * 2
+        )
+        for log in logs:
+            self.assertIn("Could not set lock", log.error)
 
     # @feature data-store.execution-log-cache
     def test_each_run_records_whether_its_answer_came_from_the_result_cache(self):
