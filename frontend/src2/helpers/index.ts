@@ -22,6 +22,7 @@ import {
 	QueryResultColumn,
 } from '../types/query.types'
 import { FIELDTYPES } from './constants'
+import dayjs from './dayjs'
 
 export function getUniqueId(length = 8) {
 	return (+new Date() * Math.random()).toString(36).substring(0, length)
@@ -575,28 +576,27 @@ function areFirstDayOfFiscalYear(data: string[]) {
 	const fiscalYearStart = session.site?.fiscal_year_start
 	if (!fiscalYearStart) return false
 
-	const start = new Date(fiscalYearStart)
-	const fiscalStartMonth = start.getMonth()
-	const fiscalStartDay = start.getDate()
+	const start = dayjs(fiscalYearStart)
+	const fiscalStartMonth = start.month()
+	const fiscalStartDay = start.date()
 
 	// when the fiscal year aligns with the calendar year, defer to year formatting
 	if (fiscalStartMonth === 0 && fiscalStartDay === 1) return false
 
 	const firstDayOfFiscalYear = (date: string) => {
-		const d = new Date(date)
-		return d.getMonth() === fiscalStartMonth && d.getDate() === fiscalStartDay
+		const d = dayjs(date)
+		return d.month() === fiscalStartMonth && d.date() === fiscalStartDay
 	}
 	return data.map(firstDayOfFiscalYear).filter(Boolean).length / data.length >= 0.5
 }
 
 function areFirstDayOfMonth(data: string[]) {
-	const firstDayOfMonth = (date: string) => new Date(date).getDate() === 1
+	const firstDayOfMonth = (date: string) => dayjs(date).date() === 1
 	return data.map(firstDayOfMonth).filter(Boolean).length / data.length >= 0.5
 }
 
 function areFirstDayOfYear(data: string[]) {
-	const firstDayOfYear = (date: string) =>
-		new Date(date).getMonth() === 0 && new Date(date).getDate() === 1
+	const firstDayOfYear = (date: string) => dayjs(date).month() === 0 && dayjs(date).date() === 1
 	return data.map(firstDayOfYear).filter(Boolean).length / data.length >= 0.5
 }
 
