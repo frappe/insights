@@ -84,6 +84,75 @@ describe('the row totals column', () => {
 	})
 })
 
+describe('the total row over columns that do not add up', () => {
+	const columns = [
+		{ name: 'status', type: 'String' },
+		{ name: 'Amount', type: 'Integer' },
+		{ name: 'Average', type: 'Decimal' },
+	]
+	const rows = [
+		{ status: 'Closed', Amount: 90, Average: 90 },
+		{ status: 'Open', Amount: 60, Average: 20 },
+	]
+	const totalRow = (html: string) =>
+		[...html.split('sticky bottom-0')[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((cell) =>
+			cell[1].replace(/<[^>]*>/g, '').trim(),
+		)
+	const totalsOf = async (props: Record<string, any>) =>
+		totalRow(
+			await grid({
+				columns,
+				rows,
+				showColumnTotals: true,
+				replaceNullsWithZeros: true,
+				...props,
+			}),
+		)
+
+	// @feature charts.table-totals
+	it('prints the total the host has, to the places it needs, and not the sum of the page', async () => {
+		const totals = { Amount: 1500, Average: 37.5 }
+
+		// the gutter and the text column first
+		expect(await totalsOf({ totals })).toEqual(['', '', '1,500', '37.5'])
+	})
+
+	// @feature charts.table-totals
+	it('leaves a total nobody has blank, where a missing number would print 0', async () => {
+		expect(await totalsOf({ nonAdditiveColumns: ['Average'], showRowTotals: true })).toEqual([
+			'',
+			'',
+			'150',
+			'',
+			// 150 alone is not the total of a row that also holds an average
+			'',
+		])
+	})
+
+	// @feature charts.table-totals
+	it('leaves the row totals blank where a row holds an average', async () => {
+		const html = await grid({ columns, rows, showRowTotals: true, blankRowTotals: true })
+
+		expect(html).toMatch(/>\s*Total\s*</)
+		expect(html).not.toMatch(/>\s*180\s*</)
+	})
+
+	// @feature charts.table-totals charts.table-change-from
+	it('prints no change beside a total it leaves blank', async () => {
+		const change = {
+			mode: 'change_rules',
+			column: { column_name: 'Average' },
+			against: { column_name: 'Amount' },
+		}
+		const cells = await totalsOf({
+			nonAdditiveColumns: ['Average'],
+			formatGroup: { formats: [change] },
+		})
+
+		expect(cells).toEqual(['', '', ''])
+	})
+})
+
 describe('a column compared with its normal', () => {
 	const pivot = [
 		{ name: 'week', type: 'String' },

@@ -141,7 +141,7 @@ Use `Donut` for part-of-whole with few categories.
 }
 ```
 
-Empty `columns` gives a grouped table (summarize by `rows`). Non-empty `columns` pivots, capped by `max_column_values`. Other options: `show_column_totals`, `enable_color_scale` (one scale on every numeric column), `blank_empty_cells` (print a missing number as nothing instead of 0; unset prints 0).
+Empty `columns` gives a grouped table (summarize by `rows`). Non-empty `columns` pivots, capped by `max_column_values`. Other options: `show_column_totals` (a Total row; an average, a distinct count or an expression is run again over every row, and comes back in the data response as `totals`), `enable_color_scale` (one scale on every numeric column), `blank_empty_cells` (print a missing number as nothing instead of 0; unset prints 0).
 
 Give a table a color scale on the column that carries the point, so the reader's eye goes there first. That is a `color_scale` entry in `conditional_formatting.formats`, as above. Its `column_name` is a column the table renders: a `measure_name` (on a pivot, every column of that measure) or a pivot's dimension value (every column for that value). A name that matches no rendered column paints nothing. `colorScale` `ascending` makes the higher values deep, `descending` the lower ones. `scaleScope` `local` scales the column against itself. `global`, the default, shares one range across every column with a scale, so they read side by side. A `cell_rules` entry instead highlights a cell that passes `operator` (`<`, `<=`, `=`, `>=`, `>`, `!=`) and `value`, in `color` `red`, `amber` or `green`. Leave `columns` empty.
 

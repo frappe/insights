@@ -9,7 +9,7 @@ from frappe.utils import get_datetime, getdate
 from insights import standard, user_permissions
 from insights.cache_utils import get_or_set_cache, make_digest
 from insights.desk import can_show_in_desk, claims_on, refuse_delete_while_claimed, show_in_desk
-from insights.insights.doctype.insights_chart_v3.chart_drill import check_rows
+from insights.insights.doctype.insights_chart_v3.chart_drill import check_rows, is_additive
 from insights.insights.doctype.insights_chart_v3.chart_grain import GRAINS, derived_grain, span_seconds
 from insights.insights.doctype.insights_chart_v3.chart_query import (
     AUTO_AXIS_POINTS,
@@ -28,10 +28,13 @@ from insights.insights.doctype.insights_chart_v3.chart_query import (
     period_column,
     period_grain,
     reads_newest_first,
+    result_column,
     sparkline_operations,
+    totals_operations,
 )
 from insights.insights.doctype.insights_chart_v3.record_link import record_links
 from insights.insights.doctype.insights_dashboard_v3.insights_dashboard_v3 import route_card_filters
+from insights.insights.doctype.insights_data_source_v3.ibis_utils import folded_a_tail, rows_per_page
 from insights.insights.doctype.insights_query_v3.insights_query_v3 import import_query
 from insights.insights.query_builders.sql_functions import reading_day, resolve_timespan
 from insights.permission_user import permission_user_for, runs_as
@@ -280,6 +283,7 @@ class InsightsChartv3(Document):
             # owner chart is narrowed by the owner's user permissions, and those
             # name documents this reader may not see
             scope = user_permissions.scope(frappe.session.user)
+            totals = self.get_column_totals(result, page, page_size, adhoc_filters, force=force)
             sparkline = self.get_sparkline_data(force=force, adhoc_filters=adhoc_filters)
         result["rows"] = self.periods_oldest_last(result["rows"])
 
@@ -296,6 +300,8 @@ class InsightsChartv3(Document):
 
         if sparkline:
             result["sparkline"] = sparkline
+        if totals:
+            result["totals"] = totals
         if rows := self.comparison_rows(result["rows"]):
             result["comparison_rows"] = rows
         result["read_on"] = read_on
@@ -359,7 +365,7 @@ class InsightsChartv3(Document):
         chart holds."""
         if self.flags.timed_axis:
             return max(limit, TIMED_AXIS_POINTS)
-        return limit
+        return rows_per_page(limit)
 
     def auto_grain(self, config: dict, column: dict, grains: dict, adhoc_filters, force: bool) -> str:
         query_operations = frappe.parse_json(frappe.db.get_value(QUERY, self.query, "operations") or "[]")
@@ -503,6 +509,44 @@ class InsightsChartv3(Document):
             include_sql=False,
         )
         return {"columns": result["columns"], "rows": result["rows"]}
+
+    def get_column_totals(
+        self, result: dict, page: int, page_size: int, adhoc_filters: dict | None, force: bool = False
+    ) -> dict | None:
+        """The Total row of a Table, over every row behind its pages, or nothing.
+
+        Call it right after the run that gave `result`: whether that run folded a
+        tail into `Others` is known only until the next build.
+
+        Nothing means the table adds up the rows it shows and leaves blank what
+        does not add up. That is already right when every measure adds up and
+        the page holds every row, so no query runs for it. It is also all a
+        reader who may not read past the first page gets once there are more
+        rows, because a total over them would tell more than the chart shows.
+        And a pivot that cut its columns keeps values this run cannot repeat.
+        """
+        config = frappe.parse_json(self.config or "{}")
+        filters = dict(adhoc_filters or {})
+        operations = totals_operations(self.chart_type, self.query, config, filters.pop(self.name, None))
+        if not operations or not result["rows"]:
+            return None
+
+        measures = operations[-1].get("measures") or operations[-1]["values"]
+        on_one_page = page == 1 and len(result["rows"]) < page_size
+        if on_one_page and is_additive(measures):
+            return None
+        if not on_one_page and not can_read_rows(self):
+            return None
+        if any(folded_a_tail(result_column(column)) for column in config.get("columns") or []):
+            return None
+
+        rows = self.get_query(operations).execute(force=force, adhoc_filters=filters, include_sql=False)[
+            "rows"
+        ]
+        totals = rows[0] if rows else {}
+        dimensions = {result_column(row) for row in config["rows"]}
+        shown = {column["name"] for column in result["columns"]} - dimensions
+        return totals if shown <= totals.keys() else None
 
     def last_modified(self) -> str | None:
         """The newest `modified` of the stored chart and of every query it reads.

@@ -189,7 +189,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | charts.table-column-width | A user fixes a column's width. |
 | charts.table-wrap-text | A user wraps long text in a column. |
 | charts.table-pin-column | A user pins a column so it stays visible while scrolling. |
-| charts.table-totals | A user adds a totals row or a totals column. |
+| charts.table-totals | A user adds a totals row or a totals column. The total of a measure that does not add up, such as an average or a rate, is that measure over every row, or blank when there is none to show. |
 | charts.table-color-scale | A user colors cells by magnitude. |
 | charts.table-deviation-formatting | A user tints the cells of a Table column that sit clearly above or below the column's median or average, leaves the rest plain, and a reader sees why on hover. |
 | charts.table-data-bars | A user draws a bar beside each number of a Table column, scaled to the column's largest value. |
