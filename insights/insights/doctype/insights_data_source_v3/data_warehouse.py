@@ -121,6 +121,20 @@ JOB_READ_LOCK_WAIT = 60
 READ_LOCK_RETRY_INTERVAL = 0.25
 
 
+def read_lock_waiters() -> ResourcePool:
+    """The requests that may wait for a writer at once: a quarter of the web
+    threads, as for a slot, so the rest of the site still answers."""
+    web_tier = web_tier_settings()
+    places = max(1, web_tier.workers * web_tier.threads // 4) if web_tier else data_store_slots()
+    return ResourcePool(
+        "insights:data_store_read_lock",
+        places,
+        # once another site's reads hold a place, one site keeps to half of them
+        per_site=math.ceil(places / 2),
+        lease_seconds=READ_LOCK_WAIT + SLOT_WAIT + 5,
+    )
+
+
 class ProcessSlot:
     """The data store slots one process may hold. DuckDB's memory limit and
     threads are per process and sized for the slots it may hold; the pool alone
@@ -275,20 +289,28 @@ class Warehouse:
         """
         in_request = getattr(frappe.local, "request", None) is not None
         deadline = time.monotonic() + (READ_LOCK_WAIT if in_request else JOB_READ_LOCK_WAIT)
+        waiters = place = None
 
-        while True:
-            take_data_store_slot()
-            try:
-                return self.get_connection(database, read_only=True)
-            except (IOException, ConnectionException) as e:
-                if not refused_by_writer(e):
-                    raise
-                yield_data_store_slot()
-                if time.monotonic() >= deadline:
-                    if in_request:
-                        raise server_busy(SLOT_RETRY_AFTER) from e
-                    raise
-            time.sleep(READ_LOCK_RETRY_INTERVAL)
+        try:
+            while True:
+                take_data_store_slot()
+                try:
+                    return self.get_connection(database, read_only=True)
+                except (IOException, ConnectionException) as e:
+                    if not refused_by_writer(e):
+                        raise
+                    yield_data_store_slot()
+                    if in_request and not place:
+                        waiters = read_lock_waiters()
+                        place = waiters.acquire()
+                    if time.monotonic() >= deadline or (in_request and not place):
+                        if in_request:
+                            raise server_busy(SLOT_RETRY_AFTER) from e
+                        raise
+                time.sleep(READ_LOCK_RETRY_INTERVAL)
+        finally:
+            if place:
+                waiters.release(place)
 
     def create_database(self, database: str):
         with self.get_write_connection() as db:

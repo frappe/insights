@@ -920,6 +920,25 @@ finally:
         log_error.assert_not_called()
 
     # @feature data-store.read-lock
+    def test_a_request_is_answered_busy_at_once_when_enough_others_wait_for_the_writer(self):
+        with (
+            self.store_held_by_a_writer(hold_seconds=30),
+            patch.object(data_warehouse, "READ_LOCK_WAIT", 20),
+            patch.object(data_warehouse, "data_store_slots", return_value=1),
+            self.request(),
+        ):
+            waiters = data_warehouse.read_lock_waiters()
+            place = waiters.acquire()
+            start = time.monotonic()
+            try:
+                with self.assertRaises(frappe.ServiceUnavailableError):
+                    insights.warehouse.db
+            finally:
+                waiters.release(place)
+            self.assertLess(time.monotonic() - start, 10)
+            self.assertEqual(waiters.holders(), [])
+
+    # @feature data-store.read-lock
     def test_a_background_job_waits_for_a_writer_longer_than_a_request_does(self):
         with self.store_held_by_a_writer(hold_seconds=1), patch.object(data_warehouse, "READ_LOCK_WAIT", 0):
             rows = insights.warehouse.db.sql("select 42 as answer").execute()
@@ -928,11 +947,11 @@ finally:
 
     # @feature data-store.read-lock
     def test_a_store_that_is_not_a_duckdb_file_fails_at_once_with_its_own_error(self):
-        with tempfile.NamedTemporaryFile(suffix=".duckdb") as file, self.request():
-            file.write(b"not a database" * 1000)
-            file.flush()
+        with tempfile.TemporaryDirectory(prefix="insights_not_a_store_test_") as tmpdir, self.request():
+            store = Path(tmpdir) / "store.duckdb"
+            store.write_bytes(b"not a database" * 1000)
             with (
-                patch.object(insights.warehouse, "get_db_path", return_value=file.name),
+                patch.object(insights.warehouse, "get_db_path", return_value=str(store)),
                 patch.object(data_warehouse, "READ_LOCK_WAIT", 30),
             ):
                 start = time.monotonic()
