@@ -21,7 +21,7 @@ from frappe.utils.safe_exec import SERVER_SCRIPT_FILE_PREFIX, safe_eval, safe_ex
 from ibis.backends.sql import SQLBackend
 from ibis.common.annotations import SignatureValidationError
 from ibis.common.exceptions import IbisTypeError
-from ibis.expr.datatypes import DataType
+from ibis.expr.datatypes import DataType, Decimal
 from ibis.expr.operations.relations import DatabaseTable, Field, InMemoryTable, Project
 from ibis.expr.types import Expr
 from ibis.expr.types import Table as IbisQuery
@@ -296,6 +296,23 @@ def typed_value(column, value):
     except ValueError:
         return value
     return value if instant.tzinfo else typed_instant(column, instant)
+
+
+def get_union_type(left: DataType, right: DataType) -> DataType | str:
+    """The type a union casts both sides of a column to. It keeps the digits and the
+    time of day of either side; types with nothing in common take the left's."""
+    if left.is_numeric() and right.is_numeric():
+        if left.is_integer() and right.is_integer():
+            return "int64"
+        if left.is_floating() or right.is_floating():
+            return "float64"
+        scales = [0 if dtype.is_integer() else dtype.scale for dtype in (left, right)]
+        # PostgreSQL's plain numeric has no scale and keeps every digit. DuckDB stops at
+        # 38 digits, and 19 of them hold any int64 before the point
+        return Decimal() if None in scales else Decimal(38, min(max(scales), 19))
+    if left.is_date() and right.is_timestamp():
+        return right
+    return left
 
 
 def pivot_name(column):
@@ -786,7 +803,9 @@ class IbisQueryBuilder:
             left_col_type = self.query.schema()[col]
             right_col_type = other_table.schema()[col]
             if left_col_type != right_col_type:
-                other_table = other_table.cast({col: left_col_type})
+                col_type = get_union_type(left_col_type, right_col_type)
+                self.query = self.query.cast({col: col_type})
+                other_table = other_table.cast({col: col_type})
 
         self.query = self.query.select(common_columns)
         other_table = other_table.select(common_columns)
