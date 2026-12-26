@@ -21,7 +21,7 @@ from frappe.utils.safe_exec import SERVER_SCRIPT_FILE_PREFIX, safe_eval, safe_ex
 from ibis.backends.sql import SQLBackend
 from ibis.common.annotations import SignatureValidationError
 from ibis.common.exceptions import IbisTypeError
-from ibis.expr.datatypes import DataType
+from ibis.expr.datatypes import DataType, Decimal
 from ibis.expr.operations.relations import DatabaseTable, Field, InMemoryTable, Project
 from ibis.expr.types import Expr
 from ibis.expr.types import Table as IbisQuery
@@ -296,6 +296,23 @@ def typed_value(column, value):
     except ValueError:
         return value
     return value if instant.tzinfo else typed_instant(column, instant)
+
+
+def get_union_type(left: DataType, right: DataType) -> DataType | str:
+    """The type a union casts both sides of a column to. It keeps the digits and the
+    time of day of either side; types with nothing in common take the left's."""
+    if left.is_numeric() and right.is_numeric():
+        if left.is_integer() and right.is_integer():
+            return "int64"
+        if left.is_floating() or right.is_floating():
+            return "float64"
+        scales = [0 if dtype.is_integer() else dtype.scale for dtype in (left, right)]
+        # PostgreSQL's plain numeric has no scale and keeps every digit. DuckDB stops at
+        # 38 digits, and 19 of them hold any int64 before the point
+        return Decimal() if None in scales else Decimal(38, min(max(scales), 19))
+    if left.is_date() and right.is_timestamp():
+        return right
+    return left
 
 
 def pivot_name(column):
@@ -786,7 +803,9 @@ class IbisQueryBuilder:
             left_col_type = self.query.schema()[col]
             right_col_type = other_table.schema()[col]
             if left_col_type != right_col_type:
-                other_table = other_table.cast({col: left_col_type})
+                col_type = get_union_type(left_col_type, right_col_type)
+                self.query = self.query.cast({col: col_type})
+                other_table = other_table.cast({col: col_type})
 
         self.query = self.query.select(common_columns)
         other_table = other_table.select(common_columns)
@@ -1121,9 +1140,9 @@ class IbisQueryBuilder:
         values = [self.translate_measure(measure) for measure in pivot_args["values"]]
 
         if pivot_type == "wider":
-            self.query = self.query.group_by(*rows, *columns).aggregate(
-                **{value.get_name(): value for value in values}
-            )
+            source = self.query
+            measures = {value.get_name(): value for value in values}
+            self.query = source.group_by(*rows, *columns).aggregate(**measures)
 
             names_from = [col.get_name() for col in columns]
             max_names = pivot_args.get("max_column_values", 10)
@@ -1143,13 +1162,12 @@ class IbisQueryBuilder:
             if has_tail and len(columns) == 1:
                 selected_names = [str(v) for v in names.flatten()]
 
+                # relabel the rows, not the groups: the average of the tail is not the
+                # sum of its averages, so "Others" is measured over its own rows
                 col_name = columns[0].get_name()
-                col_expr = self.query[col_name]
-
-                # replace values not in selected_names with 'Others'
-                # use ibis.case() since ibis.where isn't available on the module
-                others_expr = ibis.cases((col_expr.isin(selected_names), col_expr), else_=PIVOT_OTHERS)
-                self.query = self.query.mutate(**{col_name: others_expr})
+                split = pivot_name(columns[0])
+                folded = ibis.cases((split.isin(selected_names), split), else_=PIVOT_OTHERS)
+                self.query = source.group_by(*rows, folded.name(col_name)).aggregate(**measures)
                 # recorded here, because only this run knows which values it kept:
                 # that depends on the rows it saw
                 _fold_tail_into_others(col_name)
@@ -1806,11 +1824,19 @@ class IbisQueryBuilder:
         )
 
 
+# the most rows one read gives, whatever page size was asked for
+MAX_PAGE_SIZE = 10_000
+
+
 def clamp(value, lo: int, hi: int) -> int:
     try:
         return max(lo, min(int(value), hi))
     except (TypeError, ValueError):
         return lo
+
+
+def rows_per_page(page_size) -> int:
+    return clamp(page_size, 1, MAX_PAGE_SIZE)
 
 
 def execute_ibis_query(
@@ -1825,7 +1851,7 @@ def execute_ibis_query(
     reference_name=None,
 ):
     if paginate and hasattr(query, "limit"):
-        page_size = clamp(page_size, 1, 10_000)
+        page_size = rows_per_page(page_size)
         page = clamp(page, 1, 10_000)
         offset = (page - 1) * page_size
         query = query.limit(page_size, offset=offset)

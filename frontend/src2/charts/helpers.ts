@@ -251,6 +251,8 @@ export function dataSelection(config: any) {
 		// both are bounded in SQL
 		max_split_values: config.split_by?.max_split_values,
 		max_column_values: config.max_column_values,
+		// the server runs a Table's Total row, so turning it on asks for one
+		show_column_totals: config.show_column_totals,
 	}
 }
 

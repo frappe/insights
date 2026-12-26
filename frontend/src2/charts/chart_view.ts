@@ -24,6 +24,7 @@ import type {
 	OrderByArgs,
 	QueryResult,
 	QueryResultColumn,
+	QueryResultRow,
 	SortDirection,
 } from '../types/query.types'
 import { AXIS_CHARTS, type ChartType } from '../types/chart.types'
@@ -114,6 +115,9 @@ type ChartDataResponse = {
 	// comparison. `null` means the server asked and got no row. A missing key
 	// means the card's period does not allow that comparison
 	comparison_rows?: Record<string, number | null>
+	// a Table's Total row, over every page. Absent where the rows sent add up to
+	// it, or where the server has no total to give this reader
+	totals?: QueryResultRow
 	// the Period a dashboard lent a Number card that states none. Only the
 	// builder gets it: it renders the config it is editing, and a View's chart
 	// already holds it
@@ -240,6 +244,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 	const readOn = ref<string>()
 	// only the server knows this: a span is resolved while the query runs
 	const comparisonRows = ref<Record<string, number | null>>()
+	const totals = ref<QueryResultRow>()
 
 	const ready = ref(false)
 	// the author changed this chart in this tab, so the next load runs even if
@@ -283,6 +288,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 		result.value = emptyResult()
 		sparklineResult.value = undefined
 		comparisonRows.value = undefined
+		totals.value = undefined
 		lentPeriod.value = undefined
 		granularity.value = undefined
 	}
@@ -424,6 +430,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 			canExport.value = Boolean(response.can_export)
 			recordLinks.value = response.record_links
 			comparisonRows.value = response.comparison_rows
+			totals.value = response.totals
 			lentPeriod.value = response.period
 			granularity.value = response.granularity
 			scopedBy.value = response.user_permissions
@@ -537,6 +544,7 @@ export function makeChartRead(source: ChartSource, context?: ChartReadContext) {
 		canFilter,
 		recordLinks,
 		comparisonRows,
+		totals,
 		notPermitted,
 		notPermittedRunAs,
 		scopedBy,

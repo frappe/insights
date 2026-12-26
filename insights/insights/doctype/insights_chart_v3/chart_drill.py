@@ -692,11 +692,11 @@ def _breakdown(chart, segment: list[dict], action: dict, step: dict, surface: li
         "operations": [summarize, order_by] if ordered else [summarize, tiebreak, order_by],
         "ordered": ordered,
         "granularity": granularity,
-        "additive": _additive(measures),
+        "additive": is_additive(measures),
     }
 
 
-def _additive(measures: list[dict]) -> bool:
+def is_additive(measures: list[dict]) -> bool:
     """Whether this level's groups add up to the value of the segment above it.
 
     The client is told, because the answer it receives includes column types and
