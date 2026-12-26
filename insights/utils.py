@@ -174,15 +174,19 @@ def log_failed_execution(sql=None, query_name=None, data_store=False, cache=None
 
     The log's table is MyISAM, so the row outlives the rollback of the request
     that failed. A run the concurrency limit turned away never ran, and the
-    client retries it, so it is not kept. Nor is a run its reader stopped.
+    client retries it, so it is not kept. Nor is a run its reader stopped. One a
+    writer's lock refused is kept, though it is answered busy too.
     """
     from insights.exceptions import QueryCancelled
+    from insights.insights.doctype.insights_data_source_v3.connectors.duckdb import refused_by_writer
 
     try:
         yield
-    except (ServiceUnavailableError, QueryCancelled):
+    except QueryCancelled:
         raise
     except Exception as e:
+        if isinstance(e, ServiceUnavailableError) and not refused_by_writer(e):
+            raise
         with suppress(Exception):  # nosemgrep - the run's own error is the one to raise
             create_execution_log(sql, query_name=query_name, data_store=data_store, cache=cache, error=e)
         raise
