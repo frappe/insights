@@ -34,6 +34,7 @@ async function form(measures: string[], enable_color_scale: boolean) {
 }
 
 describe('the color scale switch of a table chart', () => {
+	// @feature charts.table-color-scale
 	it('stays while the color scale is on, however many values there are', async () => {
 		expect(await form(['Revenue'], false)).toContain('Color scale')
 		expect(await form(['Revenue', 'Profit'], false)).not.toContain('Color scale')
