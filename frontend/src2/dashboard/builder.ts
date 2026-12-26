@@ -96,6 +96,8 @@ export function useDashboardBuilder(name: string, charts: WorkbookChart[]): Dash
 		cardRange: (chart: string, column: string) => dashboard.getCardColumnRange(chart, column),
 		filtered: dashboard.cardIsFiltered,
 		resetCardFilters: dashboard.resetCardFilters,
+		changedFilters: computed(() => dashboard.changedFilters),
+		resetFilters: dashboard.resetFilters,
 		chartView: dashboard.chartView,
 		chartRoute: (chart: string) =>
 			dashboard.doc.has_workbook_access

@@ -370,6 +370,49 @@ describe("an empty card's Reset filters", () => {
 	})
 })
 
+describe("a dashboard's Reset filters", () => {
+	// @feature dashboard.reset-filters dashboard.filter-default
+	it('takes every filter back to its default, runs each changed card once, and holds after a reload', async () => {
+		const status = { column: { name: 'status', type: 'String' }, operator: '=', value: 'Open' }
+		const board = dashboardAnswer('Table')
+		Object.assign(board.items[1], { default_operator: '=', default_value: 'north' })
+		board.items.push(
+			{
+				type: 'filter',
+				filter_name: 'city',
+				filter_type: 'String',
+				charts: ['chart-1'],
+				layout: { ...layout, i: '3' },
+			},
+			{ type: 'chart', chart: 'chart-2', layout: { ...layout, i: '4' } } as any,
+		)
+		board.charts.push({ ...board.charts[0], name: 'chart-2' })
+		answer.dashboard = board
+		const view = await opened('reset-all')
+		expect(view.changedFilters).toBe(0)
+
+		view.setFilter('region')
+		view.setFilter('city', { operator: '=', value: 'pune' })
+		view.setCardFilters('chart-1', [status as any])
+		await settled()
+		expect(view.changedFilters).toBe(3)
+
+		const before = dataCalls().length
+		view.resetFilters()
+		await settled()
+		expect(view.filters).toEqual({ region: { operator: '=', value: 'north' } })
+		expect(view.cardFilters).toEqual({})
+		expect(view.changedFilters).toBe(0)
+		// `chart-2` reads no filter, so its request never changed
+		const ran = dataCalls().slice(before)
+		expect(ran.map((call) => call.args.chart)).toEqual(['chart-1'])
+
+		view.refresh()
+		await settled()
+		expect(view.filters).toEqual({ region: { operator: '=', value: 'north' } })
+	})
+})
+
 describe('a filter whose default arrives after the reader moved another filter', () => {
 	// The default may be one the owner adds, or the reader's user default once
 	// it is set. Both reach the View as the item's default.

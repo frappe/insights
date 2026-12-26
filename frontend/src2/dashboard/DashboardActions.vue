@@ -5,12 +5,17 @@ import { APP_PATH } from '../app_path'
 import { __ } from '../translation'
 import type { DashboardAction } from './view'
 
-// The first action renders as a button, and the rest go in one menu.
+// The first action renders as a button, and the rest go in one menu. A pinned
+// action is a button too, before the first, so it moves nothing when it appears.
 // `DashboardBody` decides which actions there are.
 const props = defineProps<{ actions: DashboardAction[] }>()
 
-const first = computed(() => props.actions[0])
-const rest = computed(() => props.actions.slice(1).map(toOption))
+const unpinned = computed(() => props.actions.filter((action) => !action.pinned))
+const buttons = computed(() => [
+	...props.actions.filter((action) => action.pinned),
+	...unpinned.value.slice(0, 1),
+])
+const rest = computed(() => unpinned.value.slice(1).map(toOption))
 
 // `resolveHref` returns a URL under the app's base, but the router matches the
 // path without it. So the same constant removes it here.
@@ -31,21 +36,21 @@ function toOption(action: DashboardAction) {
 
 <template>
 	<!-- on a phone the label would take the room of the dashboard's name in the
-	     header, so the first action is its icon alone -->
-	<template v-if="first">
+	     header, so a button is its icon alone -->
+	<template v-for="button in buttons" :key="button.icon">
 		<Button
 			class="max-sm:hidden"
 			variant="outline"
-			:label="first.label"
-			:iconLeft="first.icon"
-			v-bind="target(first)"
+			:label="button.label"
+			:iconLeft="button.icon"
+			v-bind="target(button)"
 		/>
 		<Button
 			class="sm:hidden"
 			variant="outline"
-			:label="first.label"
-			:icon="first.icon"
-			v-bind="target(first)"
+			:label="button.label"
+			:icon="button.icon"
+			v-bind="target(button)"
 		/>
 	</template>
 	<Dropdown v-if="rest.length" align="end" :options="rest">
