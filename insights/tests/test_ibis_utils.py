@@ -161,22 +161,21 @@ results = [
 
 
 class TestIbisPivotWider(IbisQueryBuilderTestCase):
-    def pivot_totals(self, sales, max_column_values):
+    def pivot_totals(self, sales, max_column_values, measure=None):
         """Revenue by month split by region, one column total per region kept."""
+        revenue = {
+            "column_name": "amount",
+            "data_type": "Integer",
+            "aggregation": "sum",
+            "measure_name": "revenue",
+        }
         operations = [
             {"type": "code", "code": f"results = {sales}"},
             {
                 "type": "pivot_wider",
                 "rows": [{"column_name": "month", "data_type": "String", "dimension_name": "month"}],
                 "columns": [{"column_name": "region", "data_type": "String", "dimension_name": "region"}],
-                "values": [
-                    {
-                        "column_name": "amount",
-                        "data_type": "Integer",
-                        "aggregation": "sum",
-                        "measure_name": "revenue",
-                    }
-                ],
+                "values": [measure or revenue],
                 "max_column_values": max_column_values,
             },
         ]
@@ -207,6 +206,45 @@ class TestIbisPivotWider(IbisQueryBuilderTestCase):
         ]
 
         self.assertEqual(self.pivot_totals(sales, 2), {"alpha": 10, "zulu": 200})
+
+    # @feature charts.split-by-max-values query.pivot-wider
+    def test_pivot_measures_others_over_the_rows_it_folds(self):
+        """Only a sum or a count of the folded values adds up to the value of the tail."""
+        sales = [
+            {"month": "2026-01", "region": "alpha", "customer": "p", "amount": 10, "qty": 1},
+            {"month": "2026-01", "region": "bravo", "customer": "q", "amount": 20, "qty": 1},
+            # the tail: "north" and "south"
+            {"month": "2026-01", "region": "north", "customer": "r", "amount": 3, "qty": 1},
+            {"month": "2026-01", "region": "north", "customer": "s", "amount": 5, "qty": 1},
+            {"month": "2026-01", "region": "south", "customer": "r", "amount": 100, "qty": 2},
+        ]
+        amount = {"column_name": "amount", "data_type": "Decimal", "measure_name": "value"}
+        cases = [
+            # (3 + 5 + 100) / 3, not 4 + 100
+            ("avg", {**amount, "aggregation": "avg"}, {"alpha": 10, "bravo": 20, "Others": 36}),
+            ("min", {**amount, "aggregation": "min"}, {"alpha": 10, "bravo": 20, "Others": 3}),
+            ("max", {**amount, "aggregation": "max"}, {"alpha": 10, "bravo": 20, "Others": 100}),
+            # "r" buys in both regions and is one customer
+            (
+                "count_distinct",
+                {"column_name": "customer", "aggregation": "count_distinct", "measure_name": "value"},
+                {"alpha": 1, "bravo": 1, "Others": 2},
+            ),
+            # 108 / 4, not 8 / 2 + 100 / 2
+            (
+                "expression",
+                {
+                    "expression": {"type": "expression", "expression": "sum(amount) / sum(qty)"},
+                    "data_type": "Decimal",
+                    "measure_name": "value",
+                },
+                {"alpha": 10, "bravo": 20, "Others": 27},
+            ),
+        ]
+
+        for name, measure, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.pivot_totals(sales, 2, measure), expected)
 
     # @feature query.pivot-wider
     def test_pivot_plots_rows_with_no_split_value_as_their_own_series(self):
