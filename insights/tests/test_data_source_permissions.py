@@ -10,11 +10,12 @@ from insights.api.data_sources import (
     get_data_source_table,
     get_data_source_table_columns,
     get_data_source_table_row_count,
+    get_schema,
 )
 from insights.insights.doctype.insights_data_source_v3.data_warehouse import (
     execute_warehouse_table_import,
 )
-from insights.insights.doctype.insights_table_v3.insights_table_v3 import InsightsTablev3
+from insights.insights.doctype.insights_table_v3.insights_table_v3 import InsightsTablev3, get_table_name
 from insights.tests.base import InsightsIntegrationTestCase
 from insights.tests.factories import UUID_DOCTYPE, as_user, create_uuid_doctype, delete_uuid_doctype
 
@@ -148,3 +149,24 @@ class TestUUIDNameRowPermissions(InsightsIntegrationTestCase):
 
         execute_warehouse_table_import(SITE_DB, self.TABLE)
         self.assert_each_user_reads_only_their_rows(use_live_connection=False)
+
+
+class TestSourceSchema(InsightsIntegrationTestCase):
+    # @feature query.native-sql-schema-explorer
+    def test_the_schema_lists_every_table_of_the_source(self):
+        tables = [f"_test_schema_table_{i:03}" for i in range(101)]
+        self.addCleanup(frappe.db.delete, "Insights Table v3", {"table": ["in", tables]})
+        for table in tables:
+            frappe.get_doc(
+                {
+                    "doctype": "Insights Table v3",
+                    "name": get_table_name(SITE_DB, table),
+                    "data_source": SITE_DB,
+                    "table": table,
+                }
+            ).db_insert()
+
+        with patch("insights.api.data_sources.get_permitted_ibis_table", side_effect=Exception):
+            schema = get_schema(SITE_DB)
+
+        self.assertTrue(set(tables) <= set(schema))
