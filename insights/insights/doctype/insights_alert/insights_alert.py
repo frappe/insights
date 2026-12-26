@@ -1,5 +1,6 @@
 # Copyright (c) 2023, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
+import asyncio
 import html
 import re
 from datetime import datetime
@@ -665,14 +666,14 @@ class TelegramAlert:
 
     def send(self, message):
         try:
-            return self.bot.send_message(chat_id=self.chat_id, text=message[:4096])
+            return asyncio.run(self.send_message(message[:4096]))
         except Exception:
             frappe.log_error("Telegram Bot Error")
             raise
 
-    @property
-    def bot(self):
-        return telegram.Bot(token=self.token)
+    async def send_message(self, text):
+        async with telegram.Bot(token=self.token) as bot:
+            return await bot.send_message(chat_id=self.chat_id, text=text)
 
 
 def render_template_restricted(template: str, context: dict) -> str:
