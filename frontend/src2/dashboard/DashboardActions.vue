@@ -2,6 +2,7 @@
 import { MoreHorizontal } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { APP_PATH } from '../app_path'
+import { __ } from '../translation'
 import type { DashboardAction } from './view'
 
 // The first action renders as a button, and the rest go in one menu.
@@ -48,7 +49,7 @@ function toOption(action: DashboardAction) {
 		/>
 	</template>
 	<Dropdown v-if="rest.length" align="end" :options="rest">
-		<Button variant="outline">
+		<Button variant="outline" :label="__('More')">
 			<template #icon>
 				<MoreHorizontal class="h-4 w-4 text-ink-gray-6" stroke-width="1.5" />
 			</template>
