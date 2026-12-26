@@ -173,6 +173,48 @@ def sparkline_operations(chart_type: str, query: str, config: dict | None) -> li
     return operations
 
 
+def totals_operations(
+    chart_type: str, query: str, config: dict | None, card_filter: dict | None = None
+) -> list[dict]:
+    """A Table's measures over all its rows at once, for its Total row.
+
+    Two groups' averages do not average, and two ratios do not add, so the total
+    of such a column is the measure run again with the row dimensions left out.
+    A pivot keeps its columns: each one has a total of its own. Empty when the
+    chart shows no Total row.
+
+    `card_filter` is the reader's filter on the card, which narrows the grouped
+    rows. A rule on a row dimension keeps the same rows before the grouping as
+    after it, so it moves there. Any other rule reads the grouped result, which
+    a total never makes, so there is no total then.
+    """
+    config = _config_for_derivation(config, chart_type)
+    measures = _named_measures(config.get("values"))
+    if chart_type != "Table" or not config.get("show_column_totals") or not measures:
+        return []
+
+    operations = [_source(query)]
+    _add_filters(operations, config)
+    if card_filter:
+        sources = {
+            result_column(row): row["column_name"]
+            for row in _named_dimensions(config.get("rows"))
+            if not row.get("granularity")
+        }
+        rules = []
+        for rule in card_filter["filters"]:
+            source = sources.get((rule.get("column") or {}).get("column_name"))
+            value = rule.get("value")
+            # a value that names a column names one of the result, not of the source
+            if not source or (isinstance(value, dict) and value.get("column_name")):
+                return []
+            rules.append({**rule, "column": {"type": "column", "column_name": source}})
+        operations.append({**card_filter, "filters": rules})
+
+    _add_table_operation(operations, {**config, "rows": []})
+    return operations
+
+
 def column_granularity(operations: list[dict]) -> dict:
     """The grain each date column was grouped by, so a client can format it.
 

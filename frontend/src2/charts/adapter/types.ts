@@ -28,6 +28,11 @@ export type ChartAdapterInput = {
 	 */
 	comparisonRows?: Record<string, number | null>
 	/**
+	 * A Table's Total row as the server ran it, over every page. Left out where
+	 * the rows add up to it, or where there is none to give this reader.
+	 */
+	totals?: QueryResultRow
+	/**
 	 * Which result columns name a desk document, when the rows are documents.
 	 * Only a filler that renders the values themselves — the grid — has anywhere
 	 * to put them.

@@ -126,6 +126,26 @@ describe('a card asked for its rows again', () => {
 	})
 })
 
+describe('a Table whose Total row the server ran', () => {
+	// @feature charts.table-totals
+	it('holds the total with the rows it came with, and drops it with them', async () => {
+		const { read } = readAnswering((attempt) =>
+			attempt === 1
+				? northThenSouth(attempt).then((answer) => ({
+						...answer,
+						totals: { Average: 37.5 },
+				  }))
+				: Promise.reject(new Error('Table orders is gone')),
+		)
+
+		await read.load()
+		expect(read.totals).toEqual({ Average: 37.5 })
+
+		await read.load(true)
+		expect(read.totals).toBeUndefined()
+	})
+})
+
 describe('a link to a chart the reader cannot open', () => {
 	// @feature shared.missing-link
 	it('fails with the server sentence instead of loading forever', async () => {

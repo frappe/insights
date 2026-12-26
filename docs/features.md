@@ -189,7 +189,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | charts.table-column-width | A user fixes a column's width. |
 | charts.table-wrap-text | A user wraps long text in a column. |
 | charts.table-pin-column | A user pins a column so it stays visible while scrolling. |
-| charts.table-totals | A user adds a totals row or a totals column. |
+| charts.table-totals | A user adds a totals row or a totals column. The total of a measure that does not add up, such as an average or a rate, is that measure over every row, or blank when there is none to show. |
 | charts.table-color-scale | A user colors cells by magnitude. |
 | charts.table-deviation-formatting | A user tints the cells of a Table column that sit clearly above or below the column's median or average, leaves the rest plain, and a reader sees why on hover. |
 | charts.table-data-bars | A user draws a bar beside each number of a Table column, scaled to the column's largest value. |
@@ -290,6 +290,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | dashboard.image | A user, or an agent on their behalf, gets an image of a whole dashboard as they see it: their own rows, under the filter values they send. Frappe without a whole-page capture refuses. |
 | dashboard.save-without-preview | A dashboard saves while the job queue is too full to take its preview job. |
 | dashboard.preview-same-rows | A dashboard shows its preview only while every reader sees the same rows: nobody but its owner may open it, or each chart on it runs as its owner or reads no site table, no table with a Table Restriction and no script. Such a chart's preview shows only to a reader who may read its tables. Elsewhere it shows a placeholder. |
+| dashboard.actions-menu | The menu of a dashboard's other actions shows only an icon and has a name for screen readers. |
 | dashboard.open-workbook | A reader with access opens the dashboard's workbook. |
 | dashboard.route | A dashboard gets a unique route from its title. A route a user sets stays after a rename, and a cleared route is made again. |
 | dashboard.shipped-read-only | A dashboard an app ships is read-only outside developer mode, even to its owner. |
@@ -461,6 +462,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | data-store.import-script-sandbox | An import job's script reads Frappe data, calls its client and inserts into its table; it cannot write to the site, enqueue a job, call a method, send mail or register a commit hook. |
 | data-store.failed-import-notice | A reader is told when a table's newest import failed, and nothing while one runs or a retry is queued. |
 | data-store.write-lock | A write waits for readers to finish and gives up at a timeout. |
+| data-store.read-lock | A read waits for a writer to release the store. A request waits a moment, holds no slot meanwhile, and is then answered busy, so the chart tries again; a background job waits longer. |
 | data-store.unusable-table | A data store query that reads a table not yet stored, of an inactive source or missing from its source's table list, is refused with a message that names it, and no import is queued. |
 | data-store.run-without-import | A run that asks not to import refuses a data store table that is not stored yet and names it, instead of reading an empty table and queuing its import. |
 | data-store.division-by-zero | A division by zero returns null in the data store, as it does on the live connection. |

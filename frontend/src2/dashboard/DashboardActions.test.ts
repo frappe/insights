@@ -1,13 +1,27 @@
+import { Button, Dropdown } from 'frappe-ui'
 import { describe, expect, it, vi } from 'vitest'
 import { createSSRApp, h, reactive } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
 vi.mock('../router', () => ({ default: { push() {}, resolve: () => ({ href: '/' }) } }))
-// reads `window`
+// the module reads it from the window
 vi.mock('../app_path', () => ({ APP_PATH: '/insights' }))
 
 import DashboardActions from './DashboardActions.vue'
 import DashboardBody from './DashboardBody.vue'
+
+describe('the actions of a dashboard', () => {
+	// @feature dashboard.actions-menu
+	it('names the menu button, which shows only an icon', async () => {
+		const actions = ['Edit', 'Copy'].map((label) => ({ label, icon: 'lucide-x', onClick() {} }))
+		const app = createSSRApp({ render: () => h(DashboardActions, { actions } as any) })
+		app.component('Button', Button).component('Dropdown', Dropdown)
+
+		const buttons = (await renderToString(app)).match(/<button[^>]*>/g) ?? []
+		expect(buttons.length).toBe(3)
+		expect(buttons[2]).toContain('aria-label="More"')
+	})
+})
 
 /** The actions a dashboard offers. A server render sets no template ref, so they are caught as exposed. */
 async function actionsOf(dashboard: Record<string, any>) {
@@ -36,7 +50,7 @@ async function header(changedFilters: number, builder?: Record<string, any>) {
 	app.component('Button', {
 		props: ['label', 'icon'],
 		setup: (props: any) => () => {
-			// a phone's copy of a button has an `icon`, and the menu's has no label
+			// a phone's copy of a button has an `icon`
 			if (props.label && !props.icon) buttons.push(props.label)
 			return null
 		},

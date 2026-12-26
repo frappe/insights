@@ -61,7 +61,13 @@ const props = defineProps<{
 	columns: QueryResultColumn[] | undefined
 	rows: QueryResultRow[] | undefined
 	showRowTotals?: boolean
+	/** Leaves the row totals blank, for columns that do not add up. */
+	blankRowTotals?: boolean
 	showColumnTotals?: boolean
+	/** The Total row, where the host has one. A column it does not name is added up. */
+	totals?: QueryResultRow
+	/** The columns to leave blank rather than add up. */
+	nonAdditiveColumns?: string[]
 	enableColorScale?: boolean
 	enableNewColumn?: boolean
 	replaceNullsWithZeros?: boolean
@@ -196,9 +202,12 @@ const totalPerColumn = computed(() => {
 	const rows = props.rows
 	if (!columns?.length || !rows?.length || !props.showColumnTotals) return
 
-	const totals: Record<string, number> = {}
+	const totals: Record<string, number | null> = {}
 	columns.forEach((col) => {
-		if (isNumberColumn(col.name)) {
+		if (!isNumberColumn(col.name)) return
+		if (props.totals && col.name in props.totals) {
+			totals[col.name] = props.totals[col.name]
+		} else if (!props.nonAdditiveColumns?.includes(col.name)) {
 			totals[col.name] = rows.reduce((acc, row) => acc + (row[col.name] as number), 0)
 		}
 	})
@@ -208,7 +217,7 @@ const totalPerColumn = computed(() => {
 const totalPerRow = computed(() => {
 	const columns = props.columns
 	const rows = props.rows
-	if (!columns?.length || !rows?.length || !props.showRowTotals) return
+	if (!columns?.length || !rows?.length || !props.showRowTotals || props.blankRowTotals) return
 
 	const totals: Record<number, number> = {}
 	rows.forEach((row, idx) => {
@@ -224,8 +233,11 @@ const totalPerRow = computed(() => {
 
 const totalColumnTotal = computed(() => {
 	const totals = totalPerColumn.value
-	if (!props.showColumnTotals || !totals) return
-	return visibleColumns.value.reduce((acc, col) => acc + (totals[col.name] ?? 0), 0)
+	if (!props.showColumnTotals || !totals || props.blankRowTotals) return
+	const numbers = visibleColumns.value.filter((col) => isNumberColumn(col.name))
+	// a sum that leaves out a blank total is not the total of the row
+	if (numbers.some((col) => !(col.name in totals))) return
+	return numbers.reduce((acc, col) => acc + (totals[col.name] ?? 0), 0)
 })
 
 // The cursor is the host's: a pane above passes the page down and slices the
@@ -660,7 +672,7 @@ const totalChanges = computed(() => {
 			(row) => (presentNumber(row[name]) === null) !== (presentNumber(row[against]) === null),
 		)
 		if (unpaired) continue
-		changes[name] = changeOf(name, totals[name], totals[against])
+		changes[name] = changeOf(name, totals[name], totals[against], props.totals)
 	}
 	return changes
 })
@@ -717,7 +729,9 @@ const numberFormats = useTableNumberFormats(() => ({
 	numberFormat: props.numberFormat,
 	numberFormats: props.numberFormats,
 	columnFormats: props.columnFormats,
-	rows: props.rows,
+	// a total prints to the places its column does, and an average may need more
+	// of them than the rows above it
+	rows: props.totals ? [...(props.rows || []), props.totals] : props.rows,
 	numberColumns: visibleColumns.value.map((col) => col.name).filter(isNumberColumn),
 }))
 
@@ -731,6 +745,12 @@ function _formatNumber(value: any, columnName?: string, row?: QueryResultRow) {
 		return props.replaceNullsWithZeros ? format(0) : ''
 	}
 	return format(value)
+}
+
+function formatTotal(columnName: string) {
+	const totals = totalPerColumn.value
+	if (!totals || !(columnName in totals)) return ''
+	return _formatNumber(totals[columnName], columnName, props.totals)
 }
 
 /**
@@ -986,10 +1006,14 @@ function toggleNewColumn() {
 						<td v-if="props.enableNewColumn" class="h-8 border-b border-r px-3"></td>
 
 						<td
-							v-if="props.showRowTotals && totalPerRow"
+							v-if="props.showRowTotals"
 							class="tnum h-8 whitespace-nowrap border-b border-r px-3 text-right font-bold"
 						>
-							{{ numberFormats.rowTotal.value(row)(totalPerRow[idx]) }}
+							{{
+								totalPerRow
+									? numberFormats.rowTotal.value(row)(totalPerRow[idx])
+									: ''
+							}}
 						</td>
 					</tr>
 
@@ -1017,7 +1041,7 @@ function toggleNewColumn() {
 								class="flex items-center justify-end gap-2"
 							>
 								<span class="truncate">
-									{{ _formatNumber(totalPerColumn[col.name], col.name) }}
+									{{ formatTotal(col.name) }}
 								</span>
 								<TableChange
 									:change="totalChanges[col.name]"
@@ -1025,19 +1049,19 @@ function toggleNewColumn() {
 								/>
 							</div>
 							<template v-else>
-								{{
-									isNumberColumn(col.name)
-										? _formatNumber(totalPerColumn[col.name], col.name)
-										: ''
-								}}
+								{{ formatTotal(col.name) }}
 							</template>
 						</td>
 
 						<td
-							v-if="props.showRowTotals && totalColumnTotal"
+							v-if="props.showRowTotals"
 							class="tnum h-8 whitespace-nowrap border-b border-r border-t px-3 text-right font-bold"
 						>
-							{{ numberFormats.rowTotal.value()(totalColumnTotal) }}
+							{{
+								totalColumnTotal === undefined
+									? ''
+									: numberFormats.rowTotal.value()(totalColumnTotal)
+							}}
 						</td>
 					</tr>
 
