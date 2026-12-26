@@ -86,6 +86,47 @@ describe('what the author put on the table', () => {
 	})
 
 	// @feature charts.table-totals
+	it('names the columns that do not add up, each column of a pivot by its Measure', () => {
+		const average = (input: ChartAdapterInput, name: string) => {
+			const measure = (input.config as any).values.find(
+				(one: any) => one.measure_name === name,
+			)
+			measure.aggregation = 'avg'
+			return adapt(input).props
+		}
+		const pivot = { dimension: 'department', into: ['Men', 'Women'] }
+		const asked = { rows: ['category'], rowTotals: true, columnTotals: true }
+
+		const flat = average(tableChart({ ...asked, values: ['revenue', 'age'] }), 'age')
+		expect(flat.nonAdditiveColumns).toEqual(['age'])
+		expect(flat.blankRowTotals).toBe(true)
+
+		const alone = average(tableChart({ ...asked, pivot, values: ['age'] }), 'age')
+		expect(alone.nonAdditiveColumns).toEqual(['Men', 'Women'])
+
+		const beside = average(tableChart({ ...asked, pivot, values: ['revenue', 'age'] }), 'age')
+		expect(beside.nonAdditiveColumns).toEqual(['age___Men', 'age___Women'])
+	})
+
+	// @feature charts.table-totals charts.measure-expression
+	it('adds expressions across a row, as columns summed by hand, unless one is a percent', () => {
+		const written = (format?: string) => {
+			const input = tableChart({ values: ['q1', 'q2'], rowTotals: true, columnTotals: true })
+			for (const measure of (input.config as any).values) {
+				delete measure.aggregation
+				measure.expression = { type: 'expression', expression: 'sum(amount)' }
+				measure.format = format
+			}
+			return adapt(input).props
+		}
+
+		expect(written().blankRowTotals).toBeUndefined()
+		expect(written('percent').blankRowTotals).toBe(true)
+		// down a column only the server can say what an expression adds up to
+		expect(written().nonAdditiveColumns).toEqual(['q1', 'q2'])
+	})
+
+	// @feature charts.table-totals
 	it('asks for nothing the Chart did not set', () => {
 		const props = propsOf({ rows: ['category'], values: ['revenue'] })
 		expect(props.showRowTotals).toBeUndefined()

@@ -134,6 +134,14 @@ describe('the half of a config that decides which rows come back', () => {
 		expect(after).not.toEqual(before)
 	})
 
+	// @feature charts.table-totals
+	it('moves when a Table asks for a Total row, which the server runs', () => {
+		const table = { rows: [], columns: [], values: [measure('revenue')] }
+		expect(dataSelection({ ...table, show_column_totals: true })).not.toEqual(
+			dataSelection(table),
+		)
+	})
+
 	// @feature charts.style-change-no-rerun
 	it('reads a tooltip measure, which is fetched and not plotted', () => {
 		const before = dataSelection(bar([{ measure: measure('revenue') }]))

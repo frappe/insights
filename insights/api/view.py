@@ -366,6 +366,8 @@ def chart_answer(
         # charts omit the key
         **({"sparkline": result["sparkline"]} if result.get("sparkline") else {}),
         **({"comparison_rows": result["comparison_rows"]} if result.get("comparison_rows") else {}),
+        # a Table's Total row, where the rows sent do not add up to it
+        **({"totals": result["totals"]} if result.get("totals") else {}),
         # which of the reader's permissions narrowed these rows, so the card
         # can say the number is not the total
         **result["scope"],

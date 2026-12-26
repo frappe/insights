@@ -1824,11 +1824,19 @@ class IbisQueryBuilder:
         )
 
 
+# the most rows one read gives, whatever page size was asked for
+MAX_PAGE_SIZE = 10_000
+
+
 def clamp(value, lo: int, hi: int) -> int:
     try:
         return max(lo, min(int(value), hi))
     except (TypeError, ValueError):
         return lo
+
+
+def rows_per_page(page_size) -> int:
+    return clamp(page_size, 1, MAX_PAGE_SIZE)
 
 
 def execute_ibis_query(
@@ -1843,7 +1851,7 @@ def execute_ibis_query(
     reference_name=None,
 ):
     if paginate and hasattr(query, "limit"):
-        page_size = clamp(page_size, 1, 10_000)
+        page_size = rows_per_page(page_size)
         page = clamp(page, 1, 10_000)
         offset = (page - 1) * page_size
         query = query.limit(page_size, offset=offset)

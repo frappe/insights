@@ -118,6 +118,7 @@ def get_chart_data(
 
     operations = chart.get_operations()
     chart_query = chart.get_query()
+    page_size = chart.rows_to_read(page_size or (config or {}).get("limit") or 100)
     read_on = str(getdate(reading_day()))
     # read before the rows, as `view.chart_answer` does
     modified = chart.last_modified()
@@ -125,11 +126,12 @@ def get_chart_data(
         result = chart_query.execute(
             force=force,
             page=page,
-            page_size=chart.rows_to_read(page_size or (config or {}).get("limit") or 100),
+            page_size=page_size,
             adhoc_filters=adhoc_filters,
         )
         # read before the sparkline runs, because its build clears this record
         scope = user_permissions.scope(frappe.session.user)
+        totals = chart.get_column_totals(result, page, page_size, adhoc_filters, force=force)
         # a span card's series is fetched here too, under the same filters as the
         # rows, so the builder renders the card a reader will see
         sparkline = chart.get_sparkline_data(force=force, adhoc_filters=adhoc_filters)
@@ -146,6 +148,7 @@ def get_chart_data(
         # so the card reads the span it asked for rather than counting back from
         # the end
         **({"comparison_rows": rows} if (rows := chart.comparison_rows(result["rows"])) else {}),
+        **({"totals": totals} if totals else {}),
         # the Period the dashboard lent a card that states none. The builder
         # renders the config it is editing, which must not keep it
         **({"period": period} if (period := chart.flags.dashboard_period) else {}),
