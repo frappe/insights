@@ -60,6 +60,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | query.summarize | A user groups rows by a dimension and aggregates measures. |
 | query.summarize-grain | A date dimension in a summarize groups at a grain, and a time column only at a clock grain. |
 | query.summarize-aggregations | A measure aggregates as sum, count, average, min, max or distinct count. |
+| query.summarize-row-count | Count of rows, `count()` and `count_if(condition)` count every row, also one whose first column is empty. With a column, they count its non-null values. |
 | query.summarize-currency-carried | A money measure carries its currency code beside it, hidden from column lists and exports. |
 | query.order-by | A user sorts the result by a column, ascending or descending. |
 | query.limit | A user caps the number of rows the query returns. |
@@ -188,7 +189,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | charts.table-column-width | A user fixes a column's width. |
 | charts.table-wrap-text | A user wraps long text in a column. |
 | charts.table-pin-column | A user pins a column so it stays visible while scrolling. |
-| charts.table-totals | A user adds a totals row or a totals column. |
+| charts.table-totals | A user adds a totals row or a totals column. The total of a measure that does not add up, such as an average or a rate, is that measure over every row, or blank when there is none to show. |
 | charts.table-color-scale | A user colors cells by magnitude. |
 | charts.table-deviation-formatting | A user tints the cells of a Table column that sit clearly above or below the column's median or average, leaves the rest plain, and a reader sees why on hover. |
 | charts.table-data-bars | A user draws a bar beside each number of a Table column, scaled to the column's largest value. |
@@ -460,6 +461,7 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | data-store.import-script-sandbox | An import job's script reads Frappe data, calls its client and inserts into its table; it cannot write to the site, enqueue a job, call a method, send mail or register a commit hook. |
 | data-store.failed-import-notice | A reader is told when a table's newest import failed, and nothing while one runs or a retry is queued. |
 | data-store.write-lock | A write waits for readers to finish and gives up at a timeout. |
+| data-store.read-lock | A read waits for a writer to release the store. A request waits a moment, holds no slot meanwhile, and is then answered busy, so the chart tries again; a background job waits longer. |
 | data-store.unusable-table | A data store query that reads a table not yet stored, of an inactive source or missing from its source's table list, is refused with a message that names it, and no import is queued. |
 | data-store.run-without-import | A run that asks not to import refuses a data store table that is not stored yet and names it, instead of reading an empty table and queuing its import. |
 | data-store.division-by-zero | A division by zero returns null in the data store, as it does on the live connection. |

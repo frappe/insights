@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import Mock, patch
@@ -161,22 +162,21 @@ results = [
 
 
 class TestIbisPivotWider(IbisQueryBuilderTestCase):
-    def pivot_totals(self, sales, max_column_values):
+    def pivot_totals(self, sales, max_column_values, measure=None):
         """Revenue by month split by region, one column total per region kept."""
+        revenue = {
+            "column_name": "amount",
+            "data_type": "Integer",
+            "aggregation": "sum",
+            "measure_name": "revenue",
+        }
         operations = [
             {"type": "code", "code": f"results = {sales}"},
             {
                 "type": "pivot_wider",
                 "rows": [{"column_name": "month", "data_type": "String", "dimension_name": "month"}],
                 "columns": [{"column_name": "region", "data_type": "String", "dimension_name": "region"}],
-                "values": [
-                    {
-                        "column_name": "amount",
-                        "data_type": "Integer",
-                        "aggregation": "sum",
-                        "measure_name": "revenue",
-                    }
-                ],
+                "values": [measure or revenue],
                 "max_column_values": max_column_values,
             },
         ]
@@ -207,6 +207,45 @@ class TestIbisPivotWider(IbisQueryBuilderTestCase):
         ]
 
         self.assertEqual(self.pivot_totals(sales, 2), {"alpha": 10, "zulu": 200})
+
+    # @feature charts.split-by-max-values query.pivot-wider
+    def test_pivot_measures_others_over_the_rows_it_folds(self):
+        """Only a sum or a count of the folded values adds up to the value of the tail."""
+        sales = [
+            {"month": "2026-01", "region": "alpha", "customer": "p", "amount": 10, "qty": 1},
+            {"month": "2026-01", "region": "bravo", "customer": "q", "amount": 20, "qty": 1},
+            # the tail: "north" and "south"
+            {"month": "2026-01", "region": "north", "customer": "r", "amount": 3, "qty": 1},
+            {"month": "2026-01", "region": "north", "customer": "s", "amount": 5, "qty": 1},
+            {"month": "2026-01", "region": "south", "customer": "r", "amount": 100, "qty": 2},
+        ]
+        amount = {"column_name": "amount", "data_type": "Decimal", "measure_name": "value"}
+        cases = [
+            # (3 + 5 + 100) / 3, not 4 + 100
+            ("avg", {**amount, "aggregation": "avg"}, {"alpha": 10, "bravo": 20, "Others": 36}),
+            ("min", {**amount, "aggregation": "min"}, {"alpha": 10, "bravo": 20, "Others": 3}),
+            ("max", {**amount, "aggregation": "max"}, {"alpha": 10, "bravo": 20, "Others": 100}),
+            # "r" buys in both regions and is one customer
+            (
+                "count_distinct",
+                {"column_name": "customer", "aggregation": "count_distinct", "measure_name": "value"},
+                {"alpha": 1, "bravo": 1, "Others": 2},
+            ),
+            # 108 / 4, not 8 / 2 + 100 / 2
+            (
+                "expression",
+                {
+                    "expression": {"type": "expression", "expression": "sum(amount) / sum(qty)"},
+                    "data_type": "Decimal",
+                    "measure_name": "value",
+                },
+                {"alpha": 10, "bravo": 20, "Others": 27},
+            ),
+        ]
+
+        for name, measure, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.pivot_totals(sales, 2, measure), expected)
 
     # @feature query.pivot-wider
     def test_pivot_plots_rows_with_no_split_value_as_their_own_series(self):
@@ -805,6 +844,36 @@ class TestIbisRemoveColumns(IbisQueryBuilderTestCase):
         self.assertEqual(bypasses, [])
 
 
+class TestIbisUnion(IbisQueryBuilderTestCase):
+    def read_union(self, left, right):
+        connection = connect_duckdb()
+        builder = IbisQueryBuilder(self.make_query_doc([]))
+        builder.query = connection.sql(f"SELECT {left} AS value")
+        appended = connection.sql(f"SELECT {right} AS value")
+        with patch.object(builder, "get_table_or_query", return_value=(appended, set())):
+            union = builder.apply_union(_dict({"table": {}, "distinct": False}))
+        return union.execute()["value"].tolist()
+
+    # @feature query.union
+    def test_a_union_keeps_every_digit_and_time_of_day_of_both_tables(self):
+        cases = (
+            ("5::INTEGER", "5000000000::BIGINT", [5, 5000000000]),
+            ("5::BIGINT", "10.75::DECIMAL(21, 9)", [Decimal("5"), Decimal("10.75")]),
+            ("5::BIGINT", "10.75::DOUBLE", [5.0, 10.75]),
+            ("1.25::DECIMAL(18, 2)", "10.755::DECIMAL(21, 9)", [Decimal("1.25"), Decimal("10.755")]),
+            ("1.25::DECIMAL(3, 2)", "10.755::DOUBLE", [1.25, 10.755]),
+            (
+                "DATE '2026-01-01'",
+                "TIMESTAMP '2026-01-02 15:30:00'",
+                [pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-02 15:30:00")],
+            ),
+        )
+        for left, right, values in cases:
+            with self.subTest(left=left, right=right):
+                self.assertCountEqual(self.read_union(left, right), values)
+                self.assertCountEqual(self.read_union(right, left), values)
+
+
 DATE_DIFF_UNITS = ("second", "minute", "hour", "day")
 DATE_DIFF_CASES = (
     ("2025-12-31 23:00:00", "2026-01-02 01:00:00", {"second": 93600, "minute": 1560, "hour": 26, "day": 2}),
@@ -1309,3 +1378,103 @@ class TestIbisWindowMinMax(InsightsIntegrationTestCase):
             with self.subTest(server=server), patch("ibis.mysql.connect", return_value=backend):
                 db = get_mariadb_connection(FakeDataSource())
                 self.assertEqual(isinstance(db.compiler, InsightsMySQLCompiler), rewrites)
+
+
+# the first column is null in three of five rows, and in every row of status "o"
+ROW_COUNT_ROWS = """
+SELECT CAST(NULL AS CHAR(9)) AS email, 'o' AS status, 1 AS id, CAST(NULL AS CHAR(9)) AS note
+UNION ALL SELECT NULL, 'o', 2, NULL
+UNION ALL SELECT NULL, 'c', 3, NULL
+UNION ALL SELECT 'a@x.io', 'c', 4, NULL
+UNION ALL SELECT 'b@x.io', 'c', 5, NULL
+"""
+COUNT_OF_ROWS = {"measure_name": "value", "column_name": "count", "aggregation": "count"}
+
+
+class TestIbisRowCount(IbisQueryBuilderTestCase):
+    def run_on_each_engine(self, *operations):
+        """The result of the operations over ROW_COUNT_ROWS, on DuckDB and on MariaDB."""
+        with db_connections():
+            site_db = frappe.get_doc("Insights Data Source v3", "Site DB")._get_ibis_backend()
+            for engine, db in (("duckdb", ibis.duckdb.connect()), ("mariadb", site_db)):
+                builder = IbisQueryBuilder(self.make_query_doc([]))
+                builder.query = db.sql(ROW_COUNT_ROWS)
+                for operation in operations:
+                    builder.query = builder.perform_operation(_dict(operation))
+                yield engine, builder.query.execute()
+
+    def summarize(self, measure, by=()):
+        dimensions = [{"column_name": c, "dimension_name": c, "data_type": "String"} for c in by]
+        return {"type": "summarize", "measures": [measure], "dimensions": dimensions}
+
+    # @feature query.summarize-row-count
+    def test_a_count_of_rows_includes_the_rows_whose_first_column_is_null(self):
+        only_open = {"type": "filter", "expression": {"type": "expression", "expression": "status == 'o'"}}
+        for engine, result in self.run_on_each_engine(self.summarize(COUNT_OF_ROWS)):
+            with self.subTest("ungrouped", engine=engine):
+                self.assertEqual(result["value"].tolist(), [5])
+        for engine, result in self.run_on_each_engine(self.summarize(COUNT_OF_ROWS, by=["status"])):
+            with self.subTest("grouped", engine=engine):
+                self.assertEqual(dict(zip(result["status"], result["value"], strict=True)), {"o": 2, "c": 3})
+        for engine, result in self.run_on_each_engine(only_open, self.summarize(COUNT_OF_ROWS)):
+            with self.subTest("filtered", engine=engine):
+                self.assertEqual(result["value"].tolist(), [2])
+
+    # @feature query.summarize-row-count
+    def test_a_count_expression_counts_rows_without_a_column_and_non_null_values_with_one(self):
+        for expression, expected in (
+            ("count()", 5),
+            ("count(where=status == 'c')", 3),
+            ("count_if(status == 'o')", 2),
+            ("count_if(status == 'missing')", 0),
+            # a condition that is null in every row: ibis makes a conditional COUNT(*)
+            # a SUM on MySQL, which would be null here
+            ("count_if(note == 'x')", 0),
+            ("count(email)", 2),
+            ("count_if(status == 'o', email)", 0),
+            ("count_if(status == 'c', email)", 2),
+        ):
+            measure = {
+                "measure_name": "value",
+                "expression": {"type": "expression", "expression": expression},
+                "data_type": "Integer",
+            }
+            for engine, result in self.run_on_each_engine(self.summarize(measure)):
+                with self.subTest(expression=expression, engine=engine):
+                    self.assertEqual(result["value"].tolist(), [expected])
+
+    # @feature query.summarize-row-count
+    def test_a_row_count_on_sql_server_counts_a_value_and_not_a_predicate(self):
+        """T-SQL has no boolean value, so it rejects `COUNT([email] IS NULL)`."""
+        conditional = {
+            "measure_name": "open",
+            "expression": {"type": "expression", "expression": "count_if(status == 'o')"},
+            "data_type": "Integer",
+        }
+        for measure, counted in (
+            (COUNT_OF_ROWS, "COUNT(IIF([t0].[email] IS NULL, 1, 1))"),
+            (conditional, "COUNT(IIF([t0].[status] = 'o', IIF([t0].[email] IS NULL, 1, 1), NULL))"),
+        ):
+            builder = IbisQueryBuilder(self.make_query_doc([]))
+            builder.query = ibis.table({"email": "string", "status": "string"}, name="users")
+            query = builder.apply_summary(_dict(self.summarize(measure)))
+            with self.subTest(measure=measure["measure_name"]):
+                self.assertIn(counted, " ".join(ibis.to_sql(query, dialect="mssql").split()))
+
+    # @feature query.summarize-row-count
+    def test_a_windowed_count_counts_the_rows_of_its_group(self):
+        for expression, expected in (
+            ("count(group_by=status)", {1: 2, 2: 2, 3: 3, 4: 3, 5: 3}),
+            # order_by does not make it a running count
+            ("count(group_by=status, order_by=id)", {1: 2, 2: 2, 3: 3, 4: 3, 5: 3}),
+            ("count(email, group_by=status)", {1: 0, 2: 0, 3: 2, 4: 2, 5: 2}),
+        ):
+            mutate = {
+                "type": "mutate",
+                "new_name": "value",
+                "data_type": "Integer",
+                "expression": {"type": "expression", "expression": expression},
+            }
+            for engine, result in self.run_on_each_engine(mutate):
+                with self.subTest(expression=expression, engine=engine):
+                    self.assertEqual(dict(zip(result["id"], result["value"], strict=True)), expected)

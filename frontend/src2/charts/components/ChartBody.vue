@@ -118,6 +118,7 @@ const filler = computed(() => {
 		recordLinks: props.chart.recordLinks,
 		sparklineResult: props.chart.sparklineResult,
 		comparisonRows: props.chart.comparisonRows,
+		totals: props.chart.totals,
 		title: props.title,
 		description: description.value,
 		tokens: tokens.value,

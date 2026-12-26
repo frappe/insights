@@ -181,8 +181,8 @@ const readingLength = computed(() => {
 				     is not a click on the reading, so it stops here rather than
 				     opening a drill. See `NumberCards`. They come before the retry
 				     because a host may hide them until hover, and a hidden act still
-				     takes its width. -->
-				<span class="flex items-center last:-me-1.5" @click.stop>
+				     takes its width. The empty `title` ends the card's here too. -->
+				<span class="flex items-center last:-me-1.5" title="" @click.stop>
 					<slot name="actions" />
 				</span>
 
