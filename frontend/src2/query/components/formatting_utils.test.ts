@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	applyDateRule,
 	applyRankRule,
+	applyTextRule,
 	againstColumnOf,
 	barWidth,
 	changeColumns,
@@ -12,6 +13,7 @@ import {
 	type date_rules,
 	type FormattingMode,
 	type rank_rules,
+	type text_rules,
 } from './formatting_utils'
 
 const PIVOT = ['category', 'Revenue___Men', 'Items___Men', 'Revenue___Women', 'Items___Women']
@@ -74,6 +76,27 @@ describe('routing a rule to its columns', () => {
 	})
 })
 
+describe('highlighting by text', () => {
+	const textRule = (operator: text_rules['operator'], value = '') =>
+		({
+			mode: 'text_rules',
+			column: { column_name: 'x' },
+			color: 'red',
+			operator,
+			value,
+		}) as text_rules
+	const highlighted = (rule: text_rules) =>
+		[null, '', 'Nullify'].filter((v) => applyTextRule(v, rule))
+
+	// @feature query.conditional-formatting
+	it('reads a missing value as an empty cell, not as the word null', () => {
+		expect(highlighted(textRule('is_empty'))).toEqual([null, ''])
+		expect(highlighted(textRule('is_not_empty'))).toEqual(['Nullify'])
+		expect(highlighted(textRule('contains', 'null'))).toEqual(['Nullify'])
+		expect(highlighted(textRule('not_contains', 'null'))).toEqual([null, ''])
+	})
+})
+
 describe('highlighting by date', () => {
 	const dateRule = (operator: date_rules['operator']) =>
 		({ mode: 'date_rules', column: { column_name: 'd' }, color: 'red', operator }) as date_rules
@@ -96,6 +119,13 @@ describe('highlighting by date', () => {
 		vi.setSystemTime(new Date(2026, 0, 31, 12))
 		expect(applyDateRule(new Date(2026, 1, 15), dateRule('is_next_month'))).toBe(true)
 		expect(applyDateRule(new Date(2026, 2, 10), dateRule('is_next_month'))).toBe(false)
+	})
+
+	// @feature query.conditional-formatting
+	it('leaves a missing date out of a before rule', () => {
+		const before = { ...dateRule('date_before'), value: '2026-01-01' }
+		expect(applyDateRule('2025-12-31 00:00:00', before)).toBe(true)
+		expect(applyDateRule(null, before)).toBe(false)
 	})
 })
 

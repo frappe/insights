@@ -373,7 +373,8 @@ export function applyRule(value: any, rule: cell_rules): boolean {
 }
 
 export function applyTextRule(value: any, rule: text_rules): boolean {
-	const textVal = String(value).toLowerCase()
+	// an empty cell holds no text, not the word "null"
+	const textVal = String(value ?? '').toLowerCase()
 	const ruleValue = String(rule.value || '').toLowerCase()
 
 	switch (rule.operator) {
@@ -399,6 +400,8 @@ export function applyTextRule(value: any, rule: text_rules): boolean {
 }
 
 export function applyDateRule(value: any, rule: date_rules): boolean {
+	// `new Date(null)` is 1 January 1970, which is before most dates a rule names
+	if (value === null) return false
 	const dateVal = new Date(value)
 	if (isNaN(dateVal.getTime())) return false
 
