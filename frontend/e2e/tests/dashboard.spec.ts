@@ -284,10 +284,10 @@ test.describe('dashboard', () => {
 
 		// Done leaves edit mode before the write it starts has answered, and the
 		// reload below would cut a write still in flight. The Dashboard's own
-		// `set_value` is the only signal it landed — nothing on screen says so.
+		// `save_doc` is the only signal it landed — nothing on screen says so.
 		const written = page.waitForResponse(
 			(response) =>
-				response.url().includes('/api/method/frappe.client.set_value') &&
+				response.url().includes('/api/method/insights.api.save_doc') &&
 				response.request().postDataJSON()?.doctype === 'Insights Dashboard v3',
 		)
 		await page.getByRole('button', { name: 'Done', exact: true }).click()
@@ -567,7 +567,7 @@ test.describe('dashboard', () => {
 		// assertion: reloading ahead of the write reads a dashboard that never
 		// got the card.
 		const written = page.waitForResponse((response) =>
-			response.url().includes('frappe.client.set_value'),
+			response.url().includes('insights.api.save_doc'),
 		)
 		await page.getByRole('button', { name: 'Done', exact: true }).click()
 		await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()

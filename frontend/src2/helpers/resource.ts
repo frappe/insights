@@ -3,8 +3,11 @@ import { isEqual } from 'es-toolkit'
 import { call } from 'frappe-ui'
 import { computed, reactive, ref, UnwrapRef } from 'vue'
 import { refusalOf, type Refusal } from '../not_permitted'
+import { __ } from '../translation'
+import { confirmDialog } from './confirm_dialog'
+import { watchDocUpdates } from './doc_updates'
 import { copy, showErrorToast, waitUntil, watchToggle } from './index'
-import { mergeWriteAnswer, takeBackRefusal } from './write_answer'
+import { changedFields, conflictingFields, mergeWriteAnswer, takeBackRefusal } from './write_answer'
 // import json_diff from 'https://cdn.jsdelivr.net/npm/json-diff@1.0.6/+esm'
 
 type Document = {
@@ -17,7 +20,7 @@ type Document = {
 const DEFAULT_API = {
 	get: 'insights.api.get_doc',
 	insert: 'frappe.client.insert',
-	update: 'frappe.client.set_value',
+	update: 'insights.api.save_doc',
 	delete: 'frappe.client.delete',
 	call: 'insights.api.run_doc_method',
 }
@@ -32,6 +35,8 @@ type DocumentResourceOptions<T extends Document> = {
 	apiMethods?: Partial<ApiMethods>
 	/** The page says why the document did not load in place of it, so the failure is not toasted. */
 	showsLoadFailure?: boolean
+	/** Fields the server computes on every read. A document never holds an edit to one. */
+	computedFields?: string[]
 }
 
 export default function useDocumentResource<T extends Document>(
@@ -58,6 +63,8 @@ export default function useDocumentResource<T extends Document>(
 		afterInsert: new Set<Function>(),
 		beforeSave: new Set<Function>(),
 		afterSave: new Set<Function>(),
+		/** Runs with the document as it was, once someone else's changes are in it. */
+		afterMerge: new Set<Function>(),
 	}
 
 	const transformFn = options.transform || ((doc: T) => doc)
@@ -123,15 +130,26 @@ export default function useDocumentResource<T extends Document>(
 
 	async function updateDoc() {
 		isSaving.value = true
-		const sentDoc = copy(removeMetaFields(doc.value))
-		try {
+		let sentDoc: any
+		const write = async () => {
+			sentDoc = copy(removeMetaFields(doc.value))
 			const newDoc = await call(methods.update, {
 				doctype,
 				name: docname.value,
-				fieldname: sentDoc,
+				changes: changedFields(sentDoc, originalDoc.value),
+				modified: originalDoc.value.modified ?? null,
 			})
 			if (newDoc) {
 				updateDocState(newDoc, sentDoc)
+			}
+		}
+		try {
+			try {
+				await write()
+			} catch (error) {
+				if (!isOutdated(error) || !(await mergeStoredDoc(await readStoredDoc())))
+					throw error
+				if (isDirty.value) await write()
 			}
 		} catch (error) {
 			// Under autosave, a rejected value would block every later save. The
@@ -174,6 +192,43 @@ export default function useDocumentResource<T extends Document>(
 		await executeHooks(lifecycleHooks.afterLoad, [doc.value])
 		isLoading.value = false
 		isLoaded.value = true
+	}
+
+	function readStoredDoc() {
+		return call(methods.get, { doctype, name: docname.value })
+	}
+
+	/**
+	 * Someone else saved the document after this copy was read. Their changes
+	 * come in, and the author's edits stay on top of them. Where both changed one
+	 * field, the author picks which to keep. Returns false when the author closes
+	 * the question without an answer.
+	 */
+	async function mergeStoredDoc(storedDoc: any) {
+		const baseDoc = copy(removeMetaFields(originalDoc.value))
+		const computedFields = options.computedFields ?? []
+		const dropEdits = (fields: string[]) =>
+			Object.assign(
+				doc.value,
+				Object.fromEntries(fields.map((field) => [field, copy(baseDoc[field])])),
+			)
+
+		dropEdits(computedFields)
+		const conflicts = conflictingFields(
+			removeMetaFields(doc.value),
+			transformFn({ ...storedDoc }),
+			baseDoc,
+		)
+		if (conflicts.length) {
+			const keep = await askWhichToKeep(doc.value.title)
+			if (!keep) return false
+			if (keep === 'theirs') dropEdits(conflicts)
+		}
+
+		const before = doc.value
+		updateDocState(storedDoc, baseDoc)
+		await executeHooks(lifecycleHooks.afterMerge, [before])
+		return true
 	}
 
 	// `showError: false` leaves the failure to a caller that knows whether it
@@ -276,12 +331,19 @@ export default function useDocumentResource<T extends Document>(
 	}
 
 	const setupRealtimeUpdates = () => {
-		// const socket = getSocket()
-		// onDocUpdate(socket, doctype, (name: string) => {
-		// 	if (String(name) === String(docname.value)) {
-		// 		loadDoc()
-		// 	}
-		// })
+		watchDocUpdates(doctype, docname.value, async (modified) => {
+			// the author's own save is announced before its answer arrives
+			await waitUntil(() => !isSaving.value)
+			const readFrom = originalDoc.value.modified
+			if (isDirty.value || modified === readFrom) return
+			// eslint-disable-next-line no-restricted-syntax -- nobody asked for this read, and the next save meets the same failure and shows it
+			const storedDoc = await readStoredDoc().catch(() => undefined)
+			if (!storedDoc) return
+			// The author has edited or saved since, so this answer may be the older
+			// one. Their next save brings the change in.
+			if (isDirty.value || isSaving.value || originalDoc.value.modified !== readFrom) return
+			await mergeStoredDoc(storedDoc)
+		})
 	}
 
 	loadDoc().then(() => {
@@ -289,8 +351,12 @@ export default function useDocumentResource<T extends Document>(
 		if (loadFailure.value) return
 		setupLocalStorage()
 		setupAutoSave()
+		// A form saved by hand is closed when it is done. Only a document that
+		// saves itself stays open beside someone else's.
+		if (!options.enableAutoSave) return
+		if (isLocal.value) lifecycleHooks.afterInsert.add(setupRealtimeUpdates)
+		else setupRealtimeUpdates()
 	})
-	// setupRealtimeUpdates()
 
 	return reactive({
 		doctype,
@@ -312,6 +378,7 @@ export default function useDocumentResource<T extends Document>(
 		onBeforeSave: (fn: Function) => lifecycleHooks.beforeSave.add(fn),
 		onAfterSave: (fn: Function) => lifecycleHooks.afterSave.add(fn),
 		onAfterLoad: (fn: Function) => lifecycleHooks.afterLoad.add(fn),
+		onAfterMerge: (fn: Function) => lifecycleHooks.afterMerge.add(fn),
 
 		insert: insertDoc,
 		save: saveDoc,
@@ -338,7 +405,29 @@ const metaFields = [
 
 /** The server rejected the write with a permission or validation error. */
 function isRefusal(error: any) {
-	return error?.status === 403 || error?.status === 417
+	return !isOutdated(error) && (error?.status === 403 || error?.status === 417)
+}
+
+/** The document changed on the server after this copy was read. */
+function isOutdated(error: any) {
+	return error?.exc_type === 'TimestampMismatchError'
+}
+
+function askWhichToKeep(title?: string) {
+	return new Promise<'mine' | 'theirs' | undefined>((resolve) =>
+		confirmDialog({
+			title: __('Changed Elsewhere'),
+			message: __(
+				'Someone else, or another tab, saved a different version of what you are editing in {0}. Keep yours to replace it, or load theirs to drop your edit.',
+				title || __('this document'),
+			),
+			primaryActionLabel: __('Keep Mine'),
+			secondaryAction: { label: __('Load Theirs'), onClick: () => resolve('theirs') },
+			onSuccess: () => resolve('mine'),
+			// after an answer this does nothing: a promise resolves once
+			onClose: () => resolve(undefined),
+		}),
+	)
 }
 
 function removeMetaFields(doc: any) {

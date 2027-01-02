@@ -16,7 +16,10 @@
 		</template>
 		<template #actions>
 			<div class="flex items-center justify-end space-x-2">
-				<Button @click="show = false">Cancel</Button>
+				<Button v-if="secondaryAction" @click="onSecondaryAction">
+					{{ secondaryAction.label }}
+				</Button>
+				<Button v-else @click="show = false">Cancel</Button>
 				<Button
 					variant="solid"
 					:theme="props.theme"
@@ -43,6 +46,7 @@ const props = defineProps<{
 	fields?: any[]
 	onSuccess: (context: { hide: () => void; values: Record<string, any> }) => any
 	primaryActionLabel?: string
+	secondaryAction?: { label: string; onClick: () => void }
 	onClose?: () => void
 }>()
 
@@ -56,6 +60,11 @@ function hide() {
 }
 
 watch(show, (open) => !open && props.onClose?.())
+
+function onSecondaryAction() {
+	props.secondaryAction?.onClick()
+	hide()
+}
 
 function onConfirm() {
 	return runConfirm(() => props.onSuccess({ hide, values: values.value }), {

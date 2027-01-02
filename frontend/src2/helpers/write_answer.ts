@@ -68,3 +68,42 @@ export function takeBackRefusal(
 	}
 	return current
 }
+
+/** The fields of `sent` the author changed. An unchanged one may be out of date, so it is not written. */
+export function changedFields(sent: Record<string, any>, original: Record<string, any>) {
+	return Object.fromEntries(
+		Object.entries(sent).filter(([field, value]) => !isEqual(value, original[field])),
+	)
+}
+
+/**
+ * The fields that both the author and another save changed, to different values.
+ *
+ * @param current what is on screen now, without the framework's own fields
+ * @param stored the document the server holds now, already transformed
+ * @param original the document both changes started from
+ */
+export function conflictingFields(
+	current: Record<string, any>,
+	stored: Record<string, any>,
+	original: Record<string, any>,
+) {
+	return Object.keys(current).filter((field) => {
+		const [held, theirs, base] = [current, stored, original].map((doc) =>
+			withoutRowStamps(copy(doc[field])),
+		)
+		if (held === undefined) return false
+		return !isEqual(held, base) && !isEqual(theirs, base) && !isEqual(held, theirs)
+	})
+}
+
+// A save stamps every child row it keeps, so a table nobody changed would read
+// as changed.
+function withoutRowStamps(value: any) {
+	if (!Array.isArray(value)) return value
+	return value.map((row) => {
+		if (!row || typeof row !== 'object') return row
+		const { modified, modified_by, ...rest } = row
+		return rest
+	})
+}

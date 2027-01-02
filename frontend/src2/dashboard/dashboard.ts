@@ -269,6 +269,13 @@ function makeDashboard(name: string) {
 		)
 		const storedItems: WorkbookDashboardItem[] =
 			typeof stored.items === 'string' ? safeJSONParse(stored.items) || [] : stored.items
+		// Done compares the stored grid with this one. These cells came from the
+		// author's own save, so only another change to the grid may differ there.
+		dashboard.originalDoc.items = withStoredCells(
+			dashboard.originalDoc.items,
+			storedItems,
+			charts,
+		)
 		dashboard.doc.items = withStoredCells(dashboard.doc.items, storedItems, charts)
 	}
 
@@ -290,7 +297,8 @@ function makeDashboard(name: string) {
 			}
 			if (!changed.length) return
 			if (editing.value) takeStoredCells(changed).catch(showErrorToast)
-			else dashboard.load()
+			// a load would drop an edit, such as a new title. Its save brings the cells in
+			else if (!dashboard.isdirty) dashboard.load()
 		},
 	)
 
