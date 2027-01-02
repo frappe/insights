@@ -66,7 +66,7 @@ function previewRows(page: Page): Locator {
 }
 
 /**
- * Hold the first `set_value` for `doctype` open until `release` is called, and
+ * Hold the first `save_doc` for `doctype` open until `release` is called, and
  * record the title every such write sent. An edit made between `started`
  * and `release` lands while that write is in flight.
  *
@@ -80,12 +80,12 @@ function holdFirstWrite(page: Page, doctype: string) {
 	const started = new Promise<void>((resolve) => (markStarted = resolve))
 	const titles: string[] = []
 
-	const routed = page.route('**/api/method/frappe.client.set_value', async (route) => {
+	const routed = page.route('**/api/method/insights.api.save_doc', async (route) => {
 		const body = route.request().postDataJSON()
 		if (body?.doctype !== doctype) {
 			return route.continue()
 		}
-		titles.push(String(body.fieldname?.title))
+		titles.push(String(body.changes?.title))
 		if (titles.length === 1) {
 			markStarted()
 			await held

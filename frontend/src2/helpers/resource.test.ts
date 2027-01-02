@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
 // The document autosaves, so a value the server refuses must be removed from it.
@@ -29,7 +29,7 @@ vi.mock('frappe-ui', async () => ({
 		if (method === 'frappe.client.insert') {
 			return Promise.resolve({ ...args.doc, name: `chart-${++inserted}` })
 		}
-		if (method === 'frappe.client.set_value') {
+		if (method === 'insights.api.save_doc') {
 			return answers.update!(args)
 		}
 		if (method === 'insights.api.run_doc_method' && answers.call) {
@@ -40,6 +40,8 @@ vi.mock('frappe-ui', async () => ({
 	toast: { error: (message: string) => toasted.push(message) },
 }))
 
+import { dialogs } from './confirm_dialog'
+import { connectDocUpdates } from './doc_updates'
 import { dropShownRejection } from './index'
 import useDocumentResource from './resource'
 
@@ -57,9 +59,9 @@ function transportFailure() {
 	return new TypeError('Failed to fetch')
 }
 
-async function autosavedChart() {
-	const chart = useDocumentResource<any>('Insights Chart v3', 'chart-1', {
-		initialDoc: { doctype: 'Insights Chart v3', name: 'chart-1', owner: '' },
+async function autosavedChart(name = 'chart-1') {
+	const chart = useDocumentResource<any>('Insights Chart v3', name, {
+		initialDoc: { doctype: 'Insights Chart v3', name, owner: '' },
 		enableAutoSave: true,
 		disableLocalStorage: true,
 	})
@@ -198,5 +200,198 @@ describe('a doc method the server refuses', () => {
 		const event = { reason: failure, preventDefault: vi.fn() }
 		dropShownRejection(event as unknown as PromiseRejectionEvent)
 		expect(event.preventDefault).not.toHaveBeenCalled()
+	})
+})
+
+describe('a document someone else saves', () => {
+	/** The row on the server, and the writes that reached it. */
+	let row: Record<string, any>
+	let writes: Record<string, any>[]
+	let version: number
+
+	/** A save, from this tab or any other, as `insights.api.save_doc` answers it. */
+	function store(changes: Record<string, any>) {
+		row = { ...row, ...structuredClone(changes), modified: `2026-01-01 10:00:0${++version}` }
+	}
+
+	/** The server's events, as socket.io hands them over. */
+	const events = new Map<string, (...args: any[]) => void>()
+	const subscribed: string[] = []
+	connectDocUpdates({
+		connected: true,
+		on: (event: string, listener: () => void) => events.set(event, listener),
+		emit: (_event: string, _doctype: string, name: string) => subscribed.push(name),
+	} as any)
+	const announce = () =>
+		events.get('doc_update')!({
+			doctype: 'Insights Chart v3',
+			name: row.name,
+			modified: row.modified,
+		})
+
+	beforeEach(() => {
+		version = 0
+		writes = []
+		dialogs.value = []
+		row = {
+			doctype: 'Insights Chart v3',
+			name: 'chart-1',
+			owner: 'alice@test.com',
+			title: 'Sales',
+			description: '',
+			config: { limit: 100, order_by: [] },
+			visible_to_roles: [{ name: 'row-1', role: 'Sales User', modified: '1' }],
+			modified: '2026-01-01 10:00:00',
+		}
+		answers.get = () => Promise.resolve(structuredClone(row))
+		answers.update = ({ changes, modified }) => {
+			if (modified !== row.modified)
+				return Promise.reject(refusal('TimestampMismatchError', 417))
+			writes.push(changes)
+			store(changes)
+			return Promise.resolve(structuredClone(row))
+		}
+	})
+	afterEach(() => {
+		answers.get = undefined
+	})
+
+	// @feature workbook.edit-together
+	it('gets both edits when they are to different fields', async () => {
+		const chart = await autosavedChart()
+		const config = chart.doc.config
+		// a save stamps the rows of a table it did not change
+		store({
+			title: 'Sales by month',
+			visible_to_roles: [{ name: 'row-1', role: 'Sales User', modified: '2' }],
+		})
+
+		chart.doc.description = 'Booked orders'
+		await chart.save()
+
+		expect(row.title).toBe('Sales by month')
+		expect(row.description).toBe('Booked orders')
+		expect(writes).toEqual([{ description: 'Booked orders' }])
+		expect(chart.doc.title).toBe('Sales by month')
+		expect(chart.isdirty).toBe(false)
+		// nobody changed it, so a chart that reads it does not run again
+		expect(chart.doc.config).toBe(config)
+		expect(dialogs.value).toEqual([])
+	})
+
+	// @feature workbook.edit-together
+	it('asks which to keep when both changed one field, and writes neither before', async () => {
+		const conflicted = async () => {
+			const chart = await autosavedChart()
+			store({ config: { limit: 50, order_by: [] } })
+			writes = []
+			chart.doc.config.limit = 10
+			chart.doc.description = 'Booked orders'
+			const saving = chart.save()
+			await settled()
+			expect(writes).toEqual([])
+			return { chart, saving, dialog: dialogs.value.at(-1)!.props! }
+		}
+
+		const mine = await conflicted()
+		mine.dialog.onSuccess()
+		await mine.saving
+		expect(row.config.limit).toBe(10)
+		expect(row.description).toBe('Booked orders')
+
+		store({ config: { limit: 100, order_by: [] }, description: '' })
+		const theirs = await conflicted()
+		theirs.dialog.secondaryAction.onClick()
+		await theirs.saving
+		expect(theirs.chart.doc.config.limit).toBe(50)
+		expect(row.config.limit).toBe(50)
+		expect(row.description).toBe('Booked orders')
+
+		store({ config: { limit: 100, order_by: [] }, description: '' })
+		const unanswered = await conflicted()
+		unanswered.dialog.onClose()
+		await expect(unanswered.saving).rejects.toThrow()
+		expect(unanswered.chart.doc.config.limit).toBe(10)
+		expect(unanswered.chart.isdirty).toBe(true)
+		expect(row.config.limit).toBe(50)
+	})
+
+	// @feature workbook.edit-together
+	it('sends an edit made while the changes were coming in', async () => {
+		const chart = await autosavedChart()
+		store({ title: 'Sales by month' })
+		const get = answers.get!
+		answers.get = () => {
+			chart.doc.config.limit = 10
+			return get()
+		}
+
+		chart.doc.description = 'Booked orders'
+		await chart.save()
+
+		expect(row).toMatchObject({ title: 'Sales by month', description: 'Booked orders' })
+		expect(row.config.limit).toBe(10)
+	})
+
+	// @feature workbook.edit-together
+	it('never asks about a field the server computes', async () => {
+		const workbook = useDocumentResource<any>('Insights Workbook', 'wb-1', {
+			initialDoc: { doctype: 'Insights Workbook', name: 'wb-1', owner: '' },
+			enableAutoSave: true,
+			disableLocalStorage: true,
+			computedFields: ['config'],
+		})
+		await settled()
+		store({ config: { limit: 50 } })
+
+		workbook.doc.config = { limit: 10 }
+		workbook.doc.title = 'Finance'
+		await workbook.save()
+
+		expect(dialogs.value).toEqual([])
+		expect(workbook.doc.config).toEqual({ limit: 50 })
+		expect(row.title).toBe('Finance')
+	})
+
+	// @feature workbook.live-updates
+	it('shows the change at once, unless it holds unsaved edits', async () => {
+		const chart = await autosavedChart()
+		expect(subscribed).toContain('chart-1')
+
+		store({ title: 'Sales by month' })
+		announce()
+		await settled()
+		expect(chart.doc.title).toBe('Sales by month')
+		expect(chart.isdirty).toBe(false)
+
+		chart.doc.description = 'Booked orders'
+		store({ title: 'Sales by year' })
+		announce()
+		await settled()
+		expect(chart.doc.title).toBe('Sales by month')
+		expect(chart.doc.description).toBe('Booked orders')
+	})
+
+	// @feature workbook.live-updates
+	it('does not read the document again for its own save', async () => {
+		// a name no other test opened, so only this document hears the event
+		row.name = 'chart-2'
+		const chart = await autosavedChart('chart-2')
+		const get = vi.fn(answers.get!)
+		answers.get = get
+		const update = answers.update!
+		// the server announces a save before it answers it
+		answers.update = (args) => {
+			const answer = update(args)
+			announce()
+			return answer
+		}
+
+		chart.doc.title = 'Sales by month'
+		await chart.save()
+		await settled()
+
+		expect(chart.doc.title).toBe('Sales by month')
+		expect(get).not.toHaveBeenCalled()
 	})
 })

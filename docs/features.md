@@ -303,6 +303,8 @@ One row per thing a user can do or rely on. Slugs are `<area>.<feature>` in the 
 | workbook.not-found | A workbook that does not exist, that the reader may not open, or that fails to load says so in place of the workbook. |
 | workbook.rename | A user renames a workbook. |
 | workbook.save | A workbook saves and survives a reload. |
+| workbook.edit-together | Two people edit the same query, chart or dashboard. Edits to different fields are both kept, and when both changed one field the author picks which to keep. |
+| workbook.live-updates | An open query, chart, dashboard or workbook with no unsaved edits shows what someone else saved. |
 | workbook.delete | A user deletes a workbook and its queries, charts and dashboards go with it. |
 | workbook.add-items | A user adds a query, a chart on the active query, or a dashboard from the sidebar. |
 | workbook.remove-item | A user removes a query, chart or dashboard from the sidebar. |

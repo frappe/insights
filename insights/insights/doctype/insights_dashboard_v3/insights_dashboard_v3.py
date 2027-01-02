@@ -583,7 +583,8 @@ class InsightsDashboardv3(Document):
             )
             # the random part makes each render a new URL, so a browser does not show a cached one
             file_url = f"{create_preview_file(preview, self.name)}?{frappe.generate_hash()[:4]}"
-            self.db_set("preview_image", file_url)
+            # not an edit, so an author who has the dashboard open can still save
+            self.db_set("preview_image", file_url, update_modified=False)
             return file_url
 
     def draw(self, filters: dict | None = None, width: int = 1280) -> bytes:

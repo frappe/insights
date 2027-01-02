@@ -16,27 +16,27 @@ vi.mock('frappe-ui', async (importOriginal) => ({
 				? Promise.reject(answer.dashboard)
 				: Promise.resolve(answer.dashboard)
 		}
-		if (answer.refuseSave && method === 'frappe.client.set_value') {
+		if (answer.refuseSave && method === 'insights.api.save_doc') {
 			return Promise.reject(Object.assign(new Error('refused'), { status: 417 }))
 		}
 		if (
-			(method === 'insights.api.get_doc' || method === 'frappe.client.set_value') &&
+			(method === 'insights.api.get_doc' || method === 'insights.api.save_doc') &&
 			args.doctype === 'Insights Dashboard v3'
 		) {
 			return Promise.resolve({
 				doctype: 'Insights Dashboard v3',
 				name: 'dashboard-1',
 				owner: 'author@example.com',
-				title: args.fieldname?.title ?? 'Sales',
+				title: args.changes?.title ?? 'Sales',
 				items: '[]',
 			})
 		}
-		if (method === 'insights.api.get_doc' || method === 'frappe.client.set_value') {
+		if (method === 'insights.api.get_doc' || method === 'insights.api.save_doc') {
 			return Promise.resolve({
 				doctype: 'Insights Chart v3',
 				name: 'chart-1',
 				owner: 'author@example.com',
-				title: args.fieldname?.title ?? 'Revenue',
+				title: args.changes?.title ?? 'Revenue',
 				chart_type: 'Bar',
 				config: '{}',
 			})
@@ -502,7 +502,7 @@ describe('an edit session the server refuses', () => {
 })
 
 describe('an edit session the author discards', () => {
-	const saves = () => calls.filter((call) => call.method === 'frappe.client.set_value')
+	const saves = () => calls.filter((call) => call.method === 'insights.api.save_doc')
 
 	// @feature dashboard.move-resize
 	it('saves nothing while the confirm is open, and leaves edit mode on the stored document', async () => {

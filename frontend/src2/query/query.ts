@@ -101,8 +101,13 @@ export function makeQuery(name: string) {
 	const query = getQueryResource(name)
 
 	const activeOperationIdx = ref(-1)
-	query.onAfterLoad(() => {
+	const showLastOperation = () => {
 		activeOperationIdx.value = query.doc.operations.length - 1
+	}
+	query.onAfterLoad(showLastOperation)
+	// a merge that leaves the steps alone leaves the reader on the step they opened
+	query.onAfterMerge((before: InsightsQueryv3) => {
+		if (before.operations !== query.doc.operations) showLastOperation()
 	})
 
 	const currentOperations = computed(() => {
@@ -782,9 +787,14 @@ export function makeQuery(name: string) {
 	)
 	// The history starts before the document loads, and undoing to that start
 	// would empty the pipeline
-	query.onAfterLoad(() => {
+	const restartHistory = () => {
 		history.commit()
 		history.clear()
+	}
+	query.onAfterLoad(restartHistory)
+	// an undo past someone else's steps would take them out
+	query.onAfterMerge((before: InsightsQueryv3) => {
+		if (before.operations !== query.doc.operations) restartHistory()
 	})
 
 	const importingTables = ref(false)

@@ -11,6 +11,7 @@ import os
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import get_datetime
 from PIL import Image
 from werkzeug.test import EnvironBuilder
 
@@ -564,6 +565,10 @@ class TestSameRowsForEveryReader(InsightsIntegrationTestCase):
             file_url = frappe.get_doc(DT.DASHBOARD, dashboard.name).generate_dashboard_preview()
         self.addCleanup(remove_file_on_disk, file_url.partition("?")[0])
         self.assertTrue(self.listed(dashboard).preview_image)
+        # an author who has the dashboard open can still save it
+        self.assertEqual(
+            frappe.db.get_value(DT.DASHBOARD, dashboard.name, "modified"), get_datetime(dashboard.modified)
+        )
 
         frappe.db.set_value(DT.CHART, dashboard.linked_charts[0].chart, "config", frappe.as_json({"x": 1}))
         self.assertTrue(self.listed(dashboard).preview_image)

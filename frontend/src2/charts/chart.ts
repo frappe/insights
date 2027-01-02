@@ -3,9 +3,10 @@
 // from it and runs them, and `chart_view` is where the rows come back.
 
 import { useDebouncedRefHistory } from '@vueuse/core'
+import { isEqual } from 'es-toolkit'
 import { toast } from 'frappe-ui'
 import { computed, reactive, toRefs, watch } from 'vue'
-import { copyToClipboard, getUniqueId, safeJSONParse, wheneverChanges } from '../helpers'
+import { copy, copyToClipboard, getUniqueId, safeJSONParse, wheneverChanges } from '../helpers'
 import { GranularityType } from '../helpers/constants'
 import useDocumentResource from '../helpers/resource'
 import useQuery from '../query/query'
@@ -83,6 +84,10 @@ function makeChart(name: string) {
 		() => chart.doc.chart_type,
 		(newType: string, oldType: string) => {
 			if (!newType || newType === oldType) return
+			// The type came with its config from the server, so nobody switched it
+			// here. An author who switches back has the other type's config.
+			const { chart_type, config } = chart.originalDoc
+			if (newType === chart_type && isEqual(copy(chart.doc.config), config)) return
 			switchChartType(chart.doc.config, oldType, newType)
 		},
 	)
@@ -119,6 +124,14 @@ function makeChart(name: string) {
 			debounce: 500,
 		},
 	)
+	// An entry holds the whole document, so an undo past a load or a merge would
+	// write back what someone else has changed since
+	const restartHistory = () => {
+		history.commit()
+		history.clear()
+	}
+	chart.onAfterLoad(restartHistory)
+	chart.onAfterMerge(restartHistory)
 
 	return reactive({
 		...toRefs(chart),

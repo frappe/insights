@@ -311,7 +311,7 @@ await expect(page.getByText('delivered')).not.toHaveCount(0, { timeout: 15_000 }
 
 A race needs a request held open, not a sleep. `page.route` gives you the
 window: intercept the call, hold it, act while it is in flight, then let it go.
-`holdFirstWrite` in `charts.spec.ts` does this for a `set_value` — copy it
+`holdFirstWrite` in `charts.spec.ts` does this for a `save_doc` — copy it
 rather than reaching for a timeout, which lint refuses anyway.
 
 ### No conditionals

@@ -286,6 +286,39 @@ def get_doc(doctype: str, name: str | int):
     return _get_doc(doctype, name)
 
 
+# the documents the editor holds open and saves, `frontend/src2/helpers/resource.ts`
+EDITED_DOCTYPES = (
+    "Insights Workbook",
+    "Insights Query v3",
+    "Insights Chart v3",
+    "Insights Dashboard v3",
+    "Insights Alert",
+    "Insights Settings",
+)
+
+
+@insights_whitelist(methods=["POST"])
+def save_doc(doctype: str, name: str | int, changes: dict, modified: str | None):
+    """Save the fields a client changed, unless the document changed since the client read it.
+
+    `modified` is the timestamp of the copy the client edited. Frappe compares it
+    with the stored row under a lock and raises `TimestampMismatchError` when
+    they differ. `frappe.client.set_value` cannot refuse such a save: it reads
+    the row again, so it compares the row with itself.
+    """
+    if doctype not in EDITED_DOCTYPES:
+        raise frappe.PermissionError(f"{doctype} is not saved through this endpoint")
+
+    doc = frappe.get_doc(doctype, name)
+    # checked on the stored document, before a value from the request is on it
+    doc.check_permission("write")
+    doc.update({field: value for field, value in changes.items() if field not in frappe.model.default_fields})
+    doc.modified = modified
+    doc.save()
+    doc.apply_fieldlevel_read_permissions()
+    return doc.as_dict()
+
+
 def check_stored_document(doctype: str, name: str):
     """Decide access against the stored document, not the caller's copy of it.
 
